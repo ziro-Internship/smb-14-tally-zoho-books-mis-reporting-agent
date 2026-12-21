@@ -1,29 +1,60 @@
 # Problem & users (Day 2)
 
+**Agent:** SMB-14 · Tally / Zoho Books MIS Reporting Agent
+
 > Draft. Points marked *(assumption)* still need checking with real owners or our mentor.
 
 ## Who uses this agent
-- **Primary:** owners and managing partners of small and medium businesses in India (traders, distributors, small manufacturers, service firms) that keep their books in **Tally** or **Zoho Books**.
-- **Secondary:** an in-house accounts person or an outside accountant who keeps the books up to date and gets asked questions about them.
-- **Tech level:** owners use WhatsApp, email and a phone every day, but rarely open Tally or Zoho Books themselves and don't build reports. Accountants know the software well but have limited time. *(assumption)*
+
+| User | Organisation type | What they need | Tech-savviness |
+|---|---|---|---|
+| **Business owner / founder** (primary) | Indian SMB with ₹2–50 Cr turnover *(assumption)*: traders, distributors, small manufacturers, service firms | Quick answers on sales, margin, cash and receivables, without opening Tally or Zoho | Low to medium: uses WhatsApp, email and Excel, but not Tally reports |
+| **Operations / finance head** | Same firms, usually 1–2 people per company | Weekly and monthly MIS packs, tracking overdue invoices and expense spikes | Medium: knows the books but spends hours putting reports together by hand |
+| **Accountant / CA (in-house or outsourced)** | Bookkeeping staff or an external CA firm serving several SMBs | Fewer ad-hoc data requests from the owner, so they can focus on compliance (GST, TDS, closing) | High in Tally / Zoho, low appetite for repeat Excel work |
+
+Most of these businesses keep their books in **Tally Prime** or **Zoho Books**, and the people who need decisions from the data are not the ones who can get it out.
 
 ## Their pain today
-- To answer a simple question ("How much do customers owe us?", "Did we make a profit last month?", "What did we spend on transport?"), the owner has to ask the accountant and wait. A reply often takes **1 to 3 days**. *(assumption)*
-- Weekly or monthly MIS reports (sales, collections, expenses, receivables, cash position) are built by hand from exports into Excel. That takes the accountant **several hours a month**, and reports often arrive late or not at all. *(assumption)*
-- Copying numbers by hand into spreadsheets causes mistakes: wrong totals, wrong periods, missed entries.
-- Without timely numbers, owners decide late: overdue customers aren't followed up, spending runs ahead of sales, and cash shortfalls come as a surprise.
+
+- **Waiting on the accountant.** The owner asks a question ("Who are my most profitable customers this quarter?"), the accountant exports ledgers from Tally or Zoho to Excel, cleans them and pivots them, and the answer arrives **2–5 days later** *(assumption)*, often after the decision has been made.
+- **No quick answers to simple questions.** Questions like *"Which customer gave the highest margin this quarter?"*, *"How much is overdue beyond 60 days?"* or *"Why did expenses jump last month?"* need someone who knows the software and has a free afternoon.
+- **Late, inconsistent MIS reports.** The weekly or monthly MIS pack is built by hand in Excel, takes **4–8 hours per cycle** *(assumption)*, often arrives late, and KPI definitions (gross margin, DSO, collection %) shift between versions.
+- **Manual errors.** Copy-paste and VLOOKUP mistakes in spreadsheets lead to wrong totals. Nobody can trace where a number came from, so the owner stops trusting the report.
+- **Cash surprises.** Receivables ageing and cash position are seen once a month at best, so collection follow-ups slip and working capital gets tight without warning.
+- **Cost.** The accountant's time spent on reports instead of compliance, extra CA fees for ad-hoc analysis, and decisions made on gut feel instead of data.
 
 ## User stories
-1. As a **business owner**, I want to **ask a plain-language question such as "What were our sales last month?" and get the number in seconds** so that **I don't have to wait on my accountant for simple answers.**
-2. As a **business owner**, I want to **receive an automatic weekly MIS summary (sales, collections, expenses, receivables, cash)** so that **I can see how the business is doing every week without asking for it.**
-3. As a **business owner**, I want to **see which customers owe money and for how long** so that **I can chase overdue payments before they turn into bad debt.**
-4. As a **business owner**, I want to **compare this month with last month and see the biggest changes explained in simple words** so that **I can spot problems early and understand why the numbers moved.**
-5. As an **accountant**, I want **every figure in a report to be calculated by tested code from the books, never by the AI** so that **I can trust the numbers and don't have to recheck each report by hand.**
+
+1. **Ad-hoc margin question.** As a business owner, I want to ask in plain English which customers gave the highest gross margin this quarter, so that I can focus sales efforts on profitable accounts without waiting for my accountant.
+   - *Definition:* gross margin = sales − cost of goods sold. Customers are ranked by margin in ₹, and margin % is shown next to each one. This needs the cost of goods sold for every sales invoice line (see DATA_SCHEMA.md).
+   - *Acceptance:* returns the top customers with margin in ₹ and margin %. Every figure matches the margin tool's output for the same quarter.
+2. **Receivables follow-up.** As an operations / finance head, I want to ask "which customers owe us money for more than 60 days, and how much?", so that I can prioritise collection calls today instead of finding out at month-end.
+   - *Acceptance:* returns each customer with the overdue amount and the oldest invoice date. The total matches the receivables-ageing tool's 60+ day bucket.
+3. **Automated weekly MIS.** As a business owner, I want an MIS report prepared every Monday morning and sent to me (by email or WhatsApp, set in `client.yaml`), comparing this week with last week, so that I start the week knowing where the business stands without anyone building it by hand.
+   - *Must-have KPIs:* sales, gross margin, receivables ageing, cash position. *Nice-to-have:* top 5 customers and products.
+   - *Approval:* the report goes to the owner automatically. Sending it to anyone else (partners, the bank, staff) waits for the owner's "yes" (`send_message` is in `needs_approval`).
+   - *Acceptance:* the report is ready by 9 AM Monday, every KPI matches its tool output, and no message goes to anyone other than the owner without approval.
+4. **Monthly MIS pack with commentary.** As an operations / finance head, I want a monthly MIS pack with a short plain-English summary of what changed, where every number can be traced back to the vouchers behind it, so that I can share it with partners or the bank and trust every figure.
+   - *Commentary rule:* the summary explains a change only with what the tools found (e.g. "sales fell 12%, mostly because Customer X ordered ₹4.2 L less"). It never guesses at outside causes.
+   - *Acceptance:* every number in the commentary appears in a tool output, and every KPI links to its source records.
+5. **Expense anomaly check.** As an accountant, I want the agent to flag expense heads that went more than a set limit (20% by default, can be changed in `client.yaml`) above their 3-month average and show the vouchers behind them, so that I can check unusual spending quickly and stop answering the same "why did costs go up?" question by hand.
+   - *Acceptance:* lists every expense head above the limit, with this month's amount, its 3-month average, the % change and the voucher list. It lists nothing below the limit.
+6. **Missing or unclear data.** As a business owner, I want the agent to tell me plainly when it has no data for the period, customer or ledger I asked about (or when my question is ambiguous), instead of guessing, so that I never act on a number that was made up.
+   - *Acceptance:* for a question about a period with no vouchers, or a customer that doesn't exist, the agent says the data isn't available, names what is missing and suggests a nearby valid question. It returns no figures.
+
+> **House rule:** the LLM writes the commentary and decides which tool to call. **Python tools do all the maths and KPI calculations** (margin, ageing, growth %, averages). The model never calculates or invents a figure. Every number in an answer or report comes from a tool output and can be traced back to source records.
 
 ## What success looks like
-Targets for the internship demo, measured on synthetic data:
-- **Answer time:** a common financial question is answered in **under 10 seconds**, compared with 1 to 3 days today.
-- **Report time:** the weekly MIS report is produced in **under 1 minute** with no manual work, compared with several hours a month today.
-- **Accuracy:** **100%** of figures in answers and reports match the values the Python tools compute from the source data (checked in tests and evals).
-- **Evals:** at least **90%** of scripted conversations in `evals/` pass.
-- **Safety:** **0** real company records in the repo. The agent says "I don't know" rather than guessing when data is missing.
+
+Targets for the internship demo, measured on synthetic data. "Today" figures are *(assumption)*.
+
+| Metric | Today | Target |
+|---|---|---|
+| Time to answer an ad-hoc business question | 2–5 days | **< 1 minute** |
+| Time to produce the weekly MIS report | 4–8 hours by hand | **0 hours** (automatic, delivered by Monday 9 AM) |
+| Ad-hoc data requests to the accountant | ~10 per week | **≤ 2 per week** |
+| Numbers in reports that match the source books | Not checked | **100%** (all KPIs from tested tools, checked in evals) |
+| Overdue receivables > 60 days found and acted on | Monthly at best | **Weekly** |
+| Scripted conversations in `evals/` that pass | n/a | **≥ 90%** |
+| Real company records in the repo | n/a | **0** (synthetic data only) |
+| Questions about missing data answered with a guess | n/a | **0**: the agent says what is missing instead (story 6) |

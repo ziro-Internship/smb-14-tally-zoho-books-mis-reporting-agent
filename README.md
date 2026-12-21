@@ -1,11 +1,11 @@
 # SMB-14 · Tally / Zoho Books MIS Reporting Agent
 
-> Gives small-business owners fast answers about their finances and a weekly MIS report from their Tally or Zoho Books data, without waiting on an accountant.
+> Answers small business owners' questions about their Tally / Zoho Books data in plain English and sends MIS reports automatically. Every number is calculated by tested Python tools.
 
 Built in the **Ziro.digital 20-Day Agent Internship**.
 
 ## Who uses it
-Owners of small and medium businesses that keep their books in Tally or Zoho Books. Today, even a simple question ("How much do customers owe us?", "Did we make a profit last month?") means asking the accountant and waiting days, and monthly reports are built by hand in Excel. Full detail in [PROBLEM.md](PROBLEM.md).
+Owners, founders and operations or finance heads of Indian small businesses (₹2–50 Cr turnover) that keep their books in Tally Prime or Zoho Books. The data is there, but getting answers out of it depends on the accountant. A simple question like "Which customer gave the highest margin this quarter?" takes 2–5 days. Weekly MIS reports are built by hand in Excel (4–8 hours each time), often arrive late and contain copy-paste errors. Overdue payments and cash problems are spotted too late. This agent answers those questions in plain English within a minute and sends the MIS reports automatically. Python tools calculate every number, and the AI only adds the commentary. Full detail in [PROBLEM.md](PROBLEM.md).
 
 ## What it does
 - **Answers financial questions in plain language:** sales, expenses, receivables, payables and cash for any period.
