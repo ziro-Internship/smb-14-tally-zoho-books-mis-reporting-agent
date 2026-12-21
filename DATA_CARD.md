@@ -5,7 +5,8 @@
 - **Rows:** customers 50 · invoices 200 · invoice_items 417 · payments 208 (with `--rows 200`).
 - **Real data?** No. Every name, number and record is fake.
 - **Known gaps:** no expenses, bank balances, credit notes, discounts or advance payments (see section 10).
-- **How the agent reads it (Day 6):** through the read-only `run_sql` tool, which loads the CSVs into an in-memory SQLite database (see section 11). The data itself did not change on Day 6.
+- **How the agent reads it (Day 6):** through the read-only `run_sql` tool, which loads the CSVs into an in-memory SQLite database (see section 11). The data itself did not change on Day 6 or Day 7.
+- **KPIs (Day 7):** calculated from this data by `compute_kpis` ([app/tools/kpi_tool.py](app/tools/kpi_tool.py)), which reproduces the section 5 figures exactly (see section 12).
 
 > **All records are artificially generated synthetic data.** They contain no real customer records, no real PANs or GSTINs, and no real accounting transactions. Any resemblance of a generated name to a real business or person is coincidental.
 
@@ -86,7 +87,7 @@ Headline figures (Draft and Cancelled invoices excluded), as printed by the scri
 | Received (Completed payments) | ₹1,61,29,384.97 |
 | Outstanding | ₹57,54,961.09 |
 
-These are useful as expected answers when testing the Day 6–7 tools. If the seed or row count changes, they change too.
+Since Day 7 these are the expected answers in `tests/test_tools.py`: `compute_kpis` on the full year 2025 returns exactly these values (receivables as of 2025-12-31 equal the outstanding figure). If the seed or row count changes, they change too, and that test must be updated.
 
 ## 6. Important fields
 
@@ -114,7 +115,7 @@ These are useful as expected answers when testing the Day 6–7 tools. If the se
 
 ## 7. Financial calculations
 
-The generator calculates these when building each row, and the validator checks them again on the saved CSVs. Later, Python tools in `app/tools/` will use the same formulas. The LLM never calculates; it only explains the tools' results.
+The generator calculates these when building each row, and the validator checks them again on the saved CSVs. Since Day 7, `compute_kpis` in `app/tools/kpi_tool.py` uses the same formulas on this data. The LLM never calculates; it only explains the tools' results.
 
 | Calculation | Formula | Stored in |
 |---|---|---|
@@ -128,6 +129,8 @@ The generator calculates these when building each row, and the validator checks 
 | Gross profit | Revenue − Cost | Calculated by tools |
 | Gross margin % | Gross profit ÷ Revenue × 100 | Calculated by tools; "not available" when revenue is 0 |
 | Outstanding | Invoice total − Σ `Completed` payments | Calculated by tools |
+| DSO | Receivables ÷ invoice totals in the period × days in the period | Calculated by `compute_kpis` (Day 7) |
+| GST payable | Output GST − input tax credit | **Not available** from this data: there is no purchase GST (see section 10) |
 
 Every amount is rounded half-up to the paisa at each step shown above, so totals match exactly with no rounding differences.
 
@@ -169,6 +172,8 @@ The checks were also tested by deliberately corrupting copies of the data: a dup
 ## 10. Data limitations
 
 - **Sales side only.** There are no expenses, purchases, bank balances or cash position, so story 5 (expense anomalies) and the cash KPI in story 3 can't be tested on this data yet.
+- **No input tax credit.** Without purchase GST, `compute_kpis` can report output GST (GST payable *before* input tax credit) but not net GST payable, which it marks "not available" unless an input tax credit amount is given.
+- **Every sale is treated as a credit sale.** DSO uses all invoice totals (including GST), because the data has no cash-sale flag.
 - **One GST rate per invoice.** Real invoices often mix rates. The generator keeps one rate per invoice so `invoices.gst_rate` stays meaningful. Mixed-rate handling (DATA_SCHEMA.md rule 9) is not exercised.
 - **GST rates are illustrative,** not the legally correct rate for each item.
 - **No discounts, credit notes, returns, round-off lines, TDS, or advance payments** not linked to an invoice.
@@ -195,3 +200,28 @@ What changes when the data is inside SQLite:
 | `quantity` | Integer | |
 
 **If you regenerate the data,** restart the app or test run. `run_sql` loads the CSVs once per process, so it won't see new files until then.
+
+## 12. KPIs calculated from this data (Day 7)
+
+`compute_kpis` reads the rows through `run_sql` and calculates with `Decimal`, following section 7. On the full year 2025 it returns:
+
+| KPI | Value | Matches |
+|---|---|---|
+| Revenue (before GST) | ₹1,92,23,123.00 | Section 5 |
+| COGS | ₹1,47,17,974.20 | Section 5 |
+| Gross margin | ₹45,05,148.80 (23.44%) | Section 5 |
+| Output GST | ₹26,61,223.06 (CGST ₹3,97,681.94 · SGST ₹3,97,681.94 · IGST ₹18,65,859.18) | Section 5 total |
+| Receivables at 2025-12-31 | ₹57,54,961.09 | Section 5 "Outstanding" |
+| DSO | 95.98 days | New on Day 7 |
+| GST payable (after input tax credit) | Not available | No purchase GST in the data |
+
+The first five rows are checked by a test on every run, so a change to the generator or the KPI code that moves any of them by even one paisa fails the test suite.
+
+How the data's quirks are handled:
+
+- **Draft (6) and Cancelled (2) invoices** are left out of every KPI, which is why the year has 192 invoices in the KPIs, not 200.
+- **Failed and Pending payments** don't count as received. Only Completed payments reduce receivables.
+- **Receivables include older unpaid invoices,** not just those dated in the period asked about.
+- **A missing value** (none exist in this dataset) would make the affected KPI "not available" instead of being counted as 0.
+
+The charts and the weekly MIS PDF are drawn from these same figures. They are written to `outputs/`, which is not part of the dataset and is ignored by git.
