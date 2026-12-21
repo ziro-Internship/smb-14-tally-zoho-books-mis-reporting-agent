@@ -5,6 +5,7 @@
 - **Rows:** customers 50 · invoices 200 · invoice_items 417 · payments 208 (with `--rows 200`).
 - **Real data?** No. Every name, number and record is fake.
 - **Known gaps:** no expenses, bank balances, credit notes, discounts or advance payments (see section 10).
+- **How the agent reads it (Day 6):** through the read-only `run_sql` tool, which loads the CSVs into an in-memory SQLite database (see section 11). The data itself did not change on Day 6.
 
 > **All records are artificially generated synthetic data.** They contain no real customer records, no real PANs or GSTINs, and no real accounting transactions. Any resemblance of a generated name to a real business or person is coincidental.
 
@@ -176,3 +177,21 @@ The checks were also tested by deliberately corrupting copies of the data: a dup
 - **Simplified patterns.** Payment behaviour, seasonality and customer mix are random draws, not modelled on real businesses. Don't read business insight into the trends.
 - **Names come from Faker.** They are made up, but a generated company name may by chance match a real business. GSTINs, emails and phones are guaranteed fictional; names are not checked against real registries.
 - **Status is as of 2025-12-31.** Pending cheques stay pending, and "overdue" depends on the report date the tools are given.
+
+## 11. How the agent reads this data (Day 6)
+
+The agent never opens the CSVs directly. The `run_sql` tool in [app/tools/sql_tool.py](app/tools/sql_tool.py) loads the four files into an **in-memory SQLite database** on its first call, and every question is answered with a read-only SQL query against it.
+
+- **The CSV files are only read, never written.** The database is a copy in memory, locked against writes (`PRAGMA query_only` plus a SQLite authorizer). Only one SELECT on `customers`, `invoices`, `invoice_items` and `payments` is allowed (checked with SQLGlot). A test confirms the CSVs are byte-for-byte unchanged after queries, including refused write attempts.
+- **Table and column names** are exactly those in section 4 and [DATA_SCHEMA.md](DATA_SCHEMA.md).
+
+What changes when the data is inside SQLite:
+
+| In the CSV | In SQL queries | Why it matters |
+|---|---|---|
+| Empty `gstin` (Individual customers) | `NULL` | Use `WHERE gstin IS NULL`, not `= ''`. 9 customers have no GSTIN. |
+| Money such as `47200.00` and `1976.24` | Numbers: whole rupees become integers (`47200`), others decimals (`1976.24`) | A single value reads back exactly as written. A SQL `SUM` over decimals uses floating point and can be off by tiny fractions, so `compute_kpis` (Day 7) redoes the maths with `Decimal` before any number is shown. |
+| Dates such as `2025-04-05` | Text in `YYYY-MM-DD` form | Comparisons and `BETWEEN` work, because ISO dates sort correctly as text. |
+| `quantity` | Integer | |
+
+**If you regenerate the data,** restart the app or test run. `run_sql` loads the CSVs once per process, so it won't see new files until then.
