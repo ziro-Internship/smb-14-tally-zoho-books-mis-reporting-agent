@@ -1,16 +1,18 @@
-# <Agent ID> · <Agent name>
+# SMB-14 · Tally / Zoho Books MIS Reporting Agent
 
-> One line: what this agent does and who it helps.
+> Gives small-business owners fast answers about their finances and a weekly MIS report from their Tally or Zoho Books data, without waiting on an accountant.
 
 Built in the **Ziro.digital 20-Day Agent Internship**.
 
 ## Who uses it
-<Who the users are and the problem they face today. Full detail in PROBLEM.md.>
+Owners of small and medium businesses that keep their books in Tally or Zoho Books. Today, even a simple question ("How much do customers owe us?", "Did we make a profit last month?") means asking the accountant and waiting days, and monthly reports are built by hand in Excel. Full detail in [PROBLEM.md](PROBLEM.md).
 
 ## What it does
-- <Thing 1>
-- <Thing 2>
-- <Thing 3>
+- **Answers financial questions in plain language:** sales, expenses, receivables, payables and cash for any period.
+- **Builds a weekly MIS report** with key numbers, changes from last period and short commentary.
+- **Flags what needs attention:** overdue customers, unusual spending and big swings compared with last period.
+
+**How the numbers stay correct:** every figure is calculated by tested Python tools in `app/tools/`. The LLM only picks which tool to call and writes the commentary. It never does the maths itself.
 
 ## How it works
 <Short explanation + the graph diagram from DESIGN.md.>
@@ -58,4 +60,6 @@ Live demo: <link> · Demo video: <link>
 
 ## Rules
 - Never commit `.env`, API keys or real people's data.
+- Synthetic data only: never real company books.
+- The LLM never calculates numbers. Python tools do all financial maths.
 - Risky actions (messages, payments) wait for a human "yes".
