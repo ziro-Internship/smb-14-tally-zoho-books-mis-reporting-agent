@@ -37,7 +37,7 @@ It is also the fixed input for the Day 6–7 tool tests and the Day 14–15 eval
 
 - **Locale:** `Faker("en_IN")` for Indian business names (`fake.company()`) and person names (`fake.name()`).
 - **Seed:** `--seed 42` (default) seeds both Faker and Python's `random`. Same seed and row count give byte-identical CSVs.
-- **Size:** `--rows N` sets the number of invoices. The script then makes `max(3, N // 4)` customers, 1–4 lines per invoice, and 0–3 payments per invoice.
+- **Size:** `--rows N` sets the number of invoices. The script then makes `max(3, N // 4)` customers, 1–4 lines per invoice, and 0–4 payments per invoice (a failed payment and its retry count separately).
 - **Money:** all amounts use Python `Decimal`, rounded half-up to 2 places. No floats are stored.
 - **Generation steps:**
   1. **Customers:** type (Retailer 40%, Distributor 25%, Corporate 20%, Individual 15%), city weighted towards Telangana, GSTIN-like ID for businesses, `created_at` in Jan–Jun 2025.
@@ -141,7 +141,7 @@ customers 1 ──< invoices 1 ──< invoice_items
 
 - `invoices.customer_id` → `customers.customer_id`: a customer has many invoices.
 - `invoice_items.invoice_id` → `invoices.invoice_id`: an invoice has 1–4 lines.
-- `payments.invoice_id` → `invoices.invoice_id`: an invoice has 0–3 payments.
+- `payments.invoice_id` → `invoices.invoice_id`: an invoice has 0–4 payments (at most 3 in the committed dataset).
 
 Every foreign key points to an existing row, every invoice has at least one line, and no customer is invoiced before their `created_at` date.
 
