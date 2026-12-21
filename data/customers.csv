@@ -1,0 +1,51 @@
+customer_id,customer_name,email,phone,city,state,gstin,customer_type,created_at
+C001,Bakshi Enterprises Private Limited,accounts@bakshienterprisespri.example.com,+919000000001,Hyderabad,Telangana,36AAAAA0001B1Z1,Retailer,2025-03-12
+C002,Kapoor Chemicals Pvt. Ltd.,accounts@kapoorchemicalspvtlt.example.com,+919000000002,Hyderabad,Telangana,36AAAAA0002C1ZY,Distributor,2025-01-27
+C003,Chahal Enterprises Pvt Ltd,accounts@chahalenterprisespvt.example.com,+919000000003,Visakhapatnam,Andhra Pradesh,37AAAAA0003D1ZT,Corporate,2025-06-01
+C004,Balay Logistics Pvt. Ltd.,accounts@balaylogisticspvtltd.example.com,+919000000004,Hyderabad,Telangana,36AAAAA0004E1ZS,Retailer,2025-02-25
+C005,Kamdar Industries Private Limited,accounts@kamdarindustriespriv.example.com,+919000000005,Pune,Maharashtra,27AAAAA0005F1ZO,Distributor,2025-05-24
+C006,Issac Limited,accounts@issaclimited.example.com,+919000000006,Mumbai,Maharashtra,27AAAAA0006G1ZL,Distributor,2025-05-20
+C007,Sen Chemicals,accounts@senchemicals.example.com,+919000000007,Bengaluru,Karnataka,29AAAAA0007H1ZE,Retailer,2025-03-13
+C008,Ahuja Pharmaceuticals Pvt. Ltd. Pvt Ltd,accounts@ahujapharmaceuticals.example.com,+919000000008,Hyderabad,Telangana,36AAAAA0008I1ZF,Corporate,2025-06-28
+C009,Oak Logistics Private Limited,accounts@oaklogisticsprivatel.example.com,+919000000009,Hyderabad,Telangana,36AAAAA0009J1ZC,Retailer,2025-02-25
+C010,Tanveer Nayar,tanveernayar10@example.com,+919000000010,Warangal,Telangana,,Individual,2025-01-24
+C011,Chanda Enterprises,accounts@chandaenterprises.example.com,+919000000011,Warangal,Telangana,36AAAAA0011L1ZE,Retailer,2025-03-30
+C012,Chatterjee Agencies,accounts@chatterjeeagencies.example.com,+919000000012,Vijayawada,Andhra Pradesh,37AAAAA0012M1Z9,Retailer,2025-04-28
+C013,Padmanabhan Constructions,accounts@padmanabhanconstruct.example.com,+919000000013,Jaipur,Rajasthan,08AAAAA0013N1Z7,Retailer,2025-04-07
+C014,Bassi Pharmaceuticals,accounts@bassipharmaceuticals.example.com,+919000000014,Hyderabad,Telangana,36AAAAA0014O1Z5,Distributor,2025-06-10
+C015,Yadav Foods Pvt. Ltd.,accounts@yadavfoodspvtltd.example.com,+919000000015,Visakhapatnam,Andhra Pradesh,37AAAAA0015P1Z0,Retailer,2025-05-28
+C016,Brar Agencies,accounts@braragencies.example.com,+919000000016,Hyderabad,Telangana,36AAAAA0016Q1ZZ,Distributor,2025-06-19
+C017,Pathak Motors,accounts@pathakmotors.example.com,+919000000017,Hyderabad,Telangana,36AAAAA0017R1ZW,Distributor,2025-01-21
+C018,Ekaraj Bath,ekarajbath18@example.com,+919000000018,Visakhapatnam,Andhra Pradesh,,Individual,2025-04-08
+C019,Mann Chemicals,accounts@mannchemicals.example.com,+919000000019,Mumbai,Maharashtra,27AAAAA0019T1ZP,Retailer,2025-04-04
+C020,Kaul Industries Pvt. Ltd.,accounts@kaulindustriespvtltd.example.com,+919000000020,Warangal,Telangana,36AAAAA0020U1ZV,Distributor,2025-06-21
+C021,Mall Agencies,accounts@mallagencies.example.com,+919000000021,Kochi,Kerala,32AAAAA0021V1Z0,Retailer,2025-06-15
+C022,Patla Foods Pvt. Ltd.,accounts@patlafoodspvtltd.example.com,+919000000022,Mumbai,Maharashtra,27AAAAA0022W1ZO,Distributor,2025-05-17
+C023,Pant Constructions Private Limited LLP,accounts@pantconstructionspri.example.com,+919000000023,Hyderabad,Telangana,36AAAAA0023X1ZM,Corporate,2025-03-11
+C024,Ekbal Garg,ekbalgarg24@example.com,+919000000024,Mumbai,Maharashtra,,Individual,2025-05-23
+C025,Gade Chemicals LLP,accounts@gadechemicalsllp.example.com,+919000000025,Warangal,Telangana,36AAAAA0025Z1ZG,Distributor,2025-01-15
+C026,Madan Agencies,accounts@madanagencies.example.com,+919000000026,Hyderabad,Telangana,36AAAAA0026A1ZU,Distributor,2025-03-22
+C027,Nair Chemicals,accounts@nairchemicals.example.com,+919000000027,Hyderabad,Telangana,36AAAAA0027B1ZR,Retailer,2025-05-26
+C028,Veer Balay,veerbalay28@example.com,+919000000028,Warangal,Telangana,,Individual,2025-06-17
+C029,Rattan Infotech,accounts@rattaninfotech.example.com,+919000000029,Visakhapatnam,Andhra Pradesh,37AAAAA0029D1ZJ,Retailer,2025-06-14
+C030,Bhatti Pharmaceuticals Private Limited,accounts@bhattipharmaceutical.example.com,+919000000030,Hyderabad,Telangana,36AAAAA0030E1ZQ,Retailer,2025-03-05
+C031,Kala Infotech LLP,accounts@kalainfotechllp.example.com,+919000000031,Chennai,Tamil Nadu,33AAAAA0031F1ZT,Corporate,2025-05-30
+C032,Randhawa Exports LLP,accounts@randhawaexportsllp.example.com,+919000000032,Hyderabad,Telangana,36AAAAA0032G1ZK,Retailer,2025-02-05
+C033,Lanka Traders Pvt. Ltd.,accounts@lankatraderspvtltd.example.com,+919000000033,Hyderabad,Telangana,36AAAAA0033H1ZH,Retailer,2025-01-13
+C034,Adya Sangha,adyasangha34@example.com,+919000000034,Hyderabad,Telangana,,Individual,2025-02-10
+C035,Pathak Agencies Private Limited Pvt Ltd,accounts@pathakagenciesprivat.example.com,+919000000035,Bengaluru,Karnataka,29AAAAA0035J1Z5,Corporate,2025-04-09
+C036,Upadhyay Traders,accounts@upadhyaytraders.example.com,+919000000036,Jaipur,Rajasthan,08AAAAA0036K1Z6,Retailer,2025-05-16
+C037,Chand Exports Pvt. Ltd.,accounts@chandexportspvtltd.example.com,+919000000037,Chennai,Tamil Nadu,33AAAAA0037L1ZA,Retailer,2025-01-03
+C038,Dua Enterprises Pvt. Ltd. LLP,accounts@duaenterprisespvtltd.example.com,+919000000038,Hyderabad,Telangana,36AAAAA0038M1Z1,Corporate,2025-06-14
+C039,Bhatt Logistics Limited,accounts@bhattlogisticslimite.example.com,+919000000039,Hyderabad,Telangana,36AAAAA0039N1ZY,Retailer,2025-02-10
+C040,Sidhu Agencies,accounts@sidhuagencies.example.com,+919000000040,Jaipur,Rajasthan,08AAAAA0040O1Z2,Retailer,2025-03-09
+C041,Advay Contractor,advaycontractor41@example.com,+919000000041,Vijayawada,Andhra Pradesh,,Individual,2025-05-10
+C042,Harini Choudhury,harinichoudhury42@example.com,+919000000042,Visakhapatnam,Andhra Pradesh,,Individual,2025-03-18
+C043,Saran Motors Pvt Ltd,accounts@saranmotorspvtltd.example.com,+919000000043,Chennai,Tamil Nadu,33AAAAA0043R1Z0,Corporate,2025-02-09
+C044,Setty Textiles,accounts@settytextiles.example.com,+919000000044,Hyderabad,Telangana,36AAAAA0044S1ZR,Retailer,2025-05-16
+C045,Adya Tella,adyatella45@example.com,+919000000045,Pune,Maharashtra,,Individual,2025-05-06
+C046,Tripathi Textiles Pvt. Ltd.,accounts@tripathitextilespvtl.example.com,+919000000046,Kochi,Kerala,32AAAAA0046U1ZT,Distributor,2025-03-20
+C047,Tripathi Motors Private Limited,accounts@tripathimotorsprivat.example.com,+919000000047,Hyderabad,Telangana,36AAAAA0047V1ZI,Distributor,2025-05-26
+C048,Kashvi Edwin,kashviedwin48@example.com,+919000000048,Hyderabad,Telangana,,Individual,2025-05-05
+C049,Naik LLP,accounts@naikllp.example.com,+919000000049,Jaipur,Rajasthan,08AAAAA0049X1ZB,Corporate,2025-05-17
+C050,Choudhury Ltd. LLP,accounts@choudhuryltdllp.example.com,+919000000050,Hyderabad,Telangana,36AAAAA0050Y1ZH,Corporate,2025-05-21
