@@ -9,3 +9,4 @@ currency: INR
 # Actions that always need a human "yes" first
 needs_approval:
   - send_message
+  - send_report   # Day 7: the accountant approves the MIS PDF first

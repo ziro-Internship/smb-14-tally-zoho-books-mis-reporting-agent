@@ -18,4 +18,5 @@ venv/
 
 # Local output
 evals/report.md
+outputs/
 *.log
