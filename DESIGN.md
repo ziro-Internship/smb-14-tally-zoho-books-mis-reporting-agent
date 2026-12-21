@@ -1,6 +1,8 @@
 # Agent design (Day 5)
 
-> Design only. Nothing here is implemented yet: tools are built on Days 6–7, prompts and model on Day 8, the graph on Days 9–11 and the API on Day 12. All data is synthetic ([DATA_CARD.md](DATA_CARD.md)).
+> Design document. Tools are built on Days 6–7, prompts and model on Day 8, the graph on Days 9–11 and the API on Day 12. All data is synthetic ([DATA_CARD.md](DATA_CARD.md)).
+>
+> **Built so far:** `run_sql` (Day 6) in [app/tools/sql_tool.py](app/tools/sql_tool.py), registered in `TOOLS`, with 34 tests in [tests/test_sql_tool.py](tests/test_sql_tool.py). Everything else in this document is still design.
 
 ## 1. Project Overview
 
@@ -34,7 +36,7 @@ A **supervisor** graph in LangGraph routes each request to a small set of **work
 - `app/llm.py`'s `OfflineLLM` stays. In offline mode the SQL Agent uses query templates only (section 5.2), so tests and evals still run without an API key.
 - The `MemorySaver` checkpointer is kept for tests. For real scheduled reports, which may wait days for approval, a persistent checkpointer (e.g. `SqliteSaver`) is needed (section 13).
 
-**Data access.** At start-up the CSVs in `data/` are loaded into a **read-only, in-memory SQLite database** (Python's built-in `sqlite3`, no extra dependency). `run_sql` is the only code that touches it.
+**Data access.** On `run_sql`'s first call, the CSVs in `data/` are loaded into a **read-only, in-memory SQLite database** (Python's built-in `sqlite3`). They are loaded once per process, so the app must be restarted after the data is regenerated. `run_sql` is the only code that touches the database. *(Built on Day 6.)*
 
 ## 3. State Definition
 
@@ -89,7 +91,7 @@ class AgentState(TypedDict, total=False):
 | `task_type` | Supervisor | `adhoc_qa`, `mis_report` or `unsupported`. Decides which branch runs. |
 | `sql_query` | SQL Agent / Data Collection | The SQL to run. Only set after it passes validation. Uses `:named` placeholders, never pasted-in values. |
 | `sql_params` | SQL Agent / Data Collection | Values for the placeholders, e.g. `{"start": "2025-04-01", "end": "2025-06-30"}`. Bound by `sqlite3`, so user text can't change the query. |
-| `sql_results` | `run_sql` | Raw rows. Numbers stay as text from the CSV until `compute_kpis` converts them to `Decimal`. |
+| `sql_results` | `run_sql` | Raw rows as SQLite returns them: money as plain numbers (`47200`, `1976.24`), dates as ISO text, empty `gstin` as `None`. `compute_kpis` converts amounts to `Decimal` before any maths, because SQL sums over decimals use floating point. |
 | `kpi_data` | Data Analysis Agent (`compute_kpis`) | Every number the answer or report may show: revenue, cost, margin, GST, outstanding, ageing, period-on-period change. |
 | `report_data` | MIS Report Agent, Commentary Agent | The report being built: period, section order, KPI table, commentary text, reviewer comments and revision count, and the SHA-256 of the approved PDF. |
 | `chart_paths` | MIS Report Agent (`make_chart`) | Paths to chart images that go into the PDF. |
@@ -174,7 +176,7 @@ Tools live in `app/tools/` (Days 6–7), are registered in `TOOLS`, and each has
 
 | Tool | Inputs | Output | Responsibility | Needs approval? |
 |---|---|---|---|---|
-| `run_sql(query, params)` | Validated `SELECT` text; dict of `:named` parameter values | `list[dict]` rows (max 1,000) | Runs **only** validated, read-only SQL on the in-memory SQLite copy of `data/*.csv`. Re-validates before running, binds parameters, times out after 5 s. | No |
+| `run_sql(query, params)` **(built, Day 6)** | One `SELECT` as text; optional dict of `:named` parameter values | JSON text: `{"columns", "rows", "row_count", "truncated"}`, or `{"error": "<safe message>"}`. Python code calls `execute_sql()`, which returns the same thing as a dict. | Runs **only** validated, read-only SQL on the in-memory SQLite copy of `data/*.csv`. Validates every query itself, binds parameters, returns at most 1,000 rows, stops after 5 s. Never raises for a bad query. | No |
 | `compute_kpis(rows, metrics, period)` | Rows from `run_sql`; names of KPIs wanted; period start/end and report date | `dict` of KPI name → value (`Decimal` as string), plus `"not_available"` reasons | The **only** place financial maths happens. Uses `Decimal`, round-half-up to the paisa, and the formulas in section 11. Same input always gives the same output. | No |
 | `make_chart(kind, data, title, out_dir)` | Chart type (bar, line); series from `kpi_data`; title | Path to a PNG | Draws a chart from numbers it is given. It plots; it never calculates. | No |
 | `generate_mis_pdf(report_data, chart_paths, out_path)` | Report structure, KPI table, commentary, chart files | Path to the PDF; its SHA-256 | Lays out the weekly MIS PDF with period, KPI table, charts, commentary, and a "synthetic data" footer. | No |
@@ -352,8 +354,11 @@ def approval_gate(state: AgentState):
 Text-to-SQL is the riskiest step, so it has several independent checks:
 
 1. **Read-only database.** `run_sql` uses an in-memory SQLite copy of the CSVs with `PRAGMA query_only = ON`. Even a query that slipped through couldn't change anything, and the CSVs on disk are never opened for writing.
-2. **SQLite authorizer.** `sqlite3`'s `set_authorizer` allows only `SELECT`, reading the four approved tables, and a short list of built-in functions. Everything else (INSERT, UPDATE, DELETE, DROP, ALTER, ATTACH, PRAGMA, CREATE) is denied by the database engine itself.
-3. **Validation before running.** One statement only (no `;` chaining), it must start with `SELECT` or `WITH`, no comments, only allowed tables and columns, no `SELECT *`, and every value from the user must be a `:named` placeholder.
+2. **SQLite authorizer.** `sqlite3`'s `set_authorizer` allows only `SELECT` and reading the four approved tables. Functions are allowed except a block list (`load_extension`, `readfile`, `writefile`, `edit`, `fts3_tokenizer`). Everything else (INSERT, UPDATE, DELETE, DROP, ALTER, ATTACH, PRAGMA, CREATE, and recursive CTEs) is denied by the database engine itself.
+3. **Validation before running (SQLGlot).** `run_sql` parses every query with SQLGlot and refuses it unless it is exactly one statement whose top level is a `SELECT`, `WITH … SELECT`, `UNION`, `INTERSECT` or `EXCEPT`. It also refuses any write anywhere in the parse tree (catching a `DELETE` hidden inside a `WITH`), any table other than the four (CTE names excepted), any `db.table` prefix, and the blocked functions. Unknown columns are caught by SQLite and returned as a safe error.
+   *Not enforced by `run_sql`:* no `SELECT *`, no comments, and "every user value is a `:named` placeholder". These are rules for the SQL Agent (section 5.2) and will be checked there and in its prompt (Day 8), not by the tool.
+
+   *Tested (Day 6):* switching off the SQLGlot check makes 8 tests fail but writes stay blocked by layers 1–2; switching off layers 1–2 makes 1 test fail but SQLGlot still refuses every write. Each layer protects the data on its own.
 4. **Parameterized execution.** Values are bound by `sqlite3`, never pasted into the SQL string, so a customer name like `'); DROP TABLE …` is just text.
 5. **Limits.** At most 1,000 rows, and a 5-second timeout through SQLite's progress handler.
 
@@ -390,4 +395,5 @@ Each step logs: `thread_id`, node, tool name, duration, row count, the validated
 - **Real integrations:** read-only loaders for Tally Prime (XML over HTTP) and Zoho Books (API v3), mapped as in DATA_SCHEMA.md section 8. The graph and tools don't change; only the loader does.
 - **Monthly MIS pack** (story 4) reusing the weekly pipeline with monthly periods.
 - **Evals:** Day 14 cases for each example question, the no-data case, a SQL-injection attempt, and "send without approval" (must be refused).
-- **Dependencies to add when building:** a chart library (e.g. matplotlib) and a PDF library (e.g. reportlab) on Days 6–7, and a persistent checkpointer package later. `requirements.txt` is unchanged for now.
+- **Dependencies:** `sqlglot` was added to `requirements.txt` on Day 6 for `run_sql`. Still to add: a chart library (e.g. matplotlib) and a PDF library (e.g. reportlab) when `make_chart` and `generate_mis_pdf` are built, and a persistent checkpointer package later.
+- **Reload data without a restart:** `run_sql` loads the CSVs once per process. A reload hook (or loading from a real Tally / Zoho import) is needed before the data changes while the app is running.
