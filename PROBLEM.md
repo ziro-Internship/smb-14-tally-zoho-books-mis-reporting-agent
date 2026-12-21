@@ -27,9 +27,9 @@ Most of these businesses keep their books in **Tally Prime** or **Zoho Books**, 
 
 1. **Ad-hoc margin question.** As a business owner, I want to ask in plain English which customers gave the highest gross margin this quarter, so that I can focus sales efforts on profitable accounts without waiting for my accountant.
    - *Definition:* gross margin = sales − cost of goods sold. Customers are ranked by margin in ₹, and margin % is shown next to each one. This needs the cost of goods sold for every sales invoice line (see DATA_SCHEMA.md).
-   - *Acceptance:* returns the top customers with margin in ₹ and margin %. Every figure matches the margin tool's output for the same quarter.
+   - *Acceptance:* returns the top customers with margin in ₹ and margin %. Every figure matches `compute_kpis`' output for the same quarter.
 2. **Receivables follow-up.** As an operations / finance head, I want to ask "which customers owe us money for more than 60 days, and how much?", so that I can prioritise collection calls today instead of finding out at month-end.
-   - *Acceptance:* returns each customer with the overdue amount and the oldest invoice date. The total matches the receivables-ageing tool's 60+ day bucket.
+   - *Acceptance:* returns each customer with the overdue amount and the oldest invoice date. The total matches the 60+ day ageing bucket from `compute_kpis`.
 3. **Automated weekly MIS.** As a business owner, I want an MIS report prepared automatically every Monday morning, checked by my accountant, and then sent to me (by email or WhatsApp, set in `client.yaml`), comparing this week with last week, so that I start the week knowing where the business stands without anyone building it by hand.
    - *Must-have KPIs:* sales, gross margin, receivables ageing, cash position (shown as "not available" until bank data is added, see [DATA_CARD.md](DATA_CARD.md)). *Nice-to-have:* top 5 customers and products.
    - *Approval:* the agent builds the report as a PDF, then pauses. The accountant reviews it and must approve it before it is sent to anyone, including the owner. A rejected report goes back for revision with the accountant's comments. `send_report` is in `needs_approval` (see [DESIGN.md](DESIGN.md) section 10).
@@ -58,3 +58,16 @@ Targets for the internship demo, measured on synthetic data. "Today" figures are
 | Scripted conversations in `evals/` that pass | n/a | **≥ 90%** |
 | Real company records in the repo | n/a | **0** (synthetic data only) |
 | Questions about missing data answered with a guess | n/a | **0**: the agent says what is missing instead (story 6) |
+
+## Progress against the stories (updated Day 6)
+
+| Story | What exists now | Still needed |
+|---|---|---|
+| 1. Margin by customer | Synthetic data with cost prices (Day 4); `run_sql` reads revenue and cost per customer (Day 6) | `compute_kpis` for margin (Day 7), SQL Agent and answer (Days 8–11) |
+| 2. Overdue receivables | Invoices, due dates and payments in the data; `run_sql` can fetch them | Ageing buckets in `compute_kpis` (Day 7), Q&A flow |
+| 3. Weekly MIS | Data, design and approval gate in [DESIGN.md](DESIGN.md); `run_sql` for the report queries | `compute_kpis`, `make_chart`, `generate_mis_pdf`, `send_report`, scheduler and approval flow |
+| 4. Monthly MIS pack | Same as story 3 | Same as story 3, with monthly periods |
+| 5. Expense anomalies | Not started | Expense data does not exist yet ([DATA_CARD.md](DATA_CARD.md) section 10) |
+| 6. Missing or unclear data | `run_sql` returns zero rows (never invented ones) for a period or customer with no data, and a safe error for a bad query | The agent turning that into a plain "no data" answer (Days 8–11) |
+
+`run_sql` is read-only and tested (34 tests in `tests/test_sql_tool.py`), so the agent cannot change the books. It only fetches rows; every KPI above is still to be calculated by `compute_kpis`, in line with the house rule.
