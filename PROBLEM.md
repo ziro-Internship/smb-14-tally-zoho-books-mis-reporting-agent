@@ -30,10 +30,10 @@ Most of these businesses keep their books in **Tally Prime** or **Zoho Books**, 
    - *Acceptance:* returns the top customers with margin in ₹ and margin %. Every figure matches the margin tool's output for the same quarter.
 2. **Receivables follow-up.** As an operations / finance head, I want to ask "which customers owe us money for more than 60 days, and how much?", so that I can prioritise collection calls today instead of finding out at month-end.
    - *Acceptance:* returns each customer with the overdue amount and the oldest invoice date. The total matches the receivables-ageing tool's 60+ day bucket.
-3. **Automated weekly MIS.** As a business owner, I want an MIS report prepared every Monday morning and sent to me (by email or WhatsApp, set in `client.yaml`), comparing this week with last week, so that I start the week knowing where the business stands without anyone building it by hand.
-   - *Must-have KPIs:* sales, gross margin, receivables ageing, cash position. *Nice-to-have:* top 5 customers and products.
-   - *Approval:* the report goes to the owner automatically. Sending it to anyone else (partners, the bank, staff) waits for the owner's "yes" (`send_message` is in `needs_approval`).
-   - *Acceptance:* the report is ready by 9 AM Monday, every KPI matches its tool output, and no message goes to anyone other than the owner without approval.
+3. **Automated weekly MIS.** As a business owner, I want an MIS report prepared automatically every Monday morning, checked by my accountant, and then sent to me (by email or WhatsApp, set in `client.yaml`), comparing this week with last week, so that I start the week knowing where the business stands without anyone building it by hand.
+   - *Must-have KPIs:* sales, gross margin, receivables ageing, cash position (shown as "not available" until bank data is added, see [DATA_CARD.md](DATA_CARD.md)). *Nice-to-have:* top 5 customers and products.
+   - *Approval:* the agent builds the report as a PDF, then pauses. The accountant reviews it and must approve it before it is sent to anyone, including the owner. A rejected report goes back for revision with the accountant's comments. `send_report` is in `needs_approval` (see [DESIGN.md](DESIGN.md) section 10).
+   - *Acceptance:* the report is ready for review by 9 AM Monday, every KPI matches its tool output, and nothing is sent until the accountant has approved that exact PDF.
 4. **Monthly MIS pack with commentary.** As an operations / finance head, I want a monthly MIS pack with a short plain-English summary of what changed, where every number can be traced back to the vouchers behind it, so that I can share it with partners or the bank and trust every figure.
    - *Commentary rule:* the summary explains a change only with what the tools found (e.g. "sales fell 12%, mostly because Customer X ordered ₹4.2 L less"). It never guesses at outside causes.
    - *Acceptance:* every number in the commentary appears in a tool output, and every KPI links to its source records.
@@ -51,7 +51,7 @@ Targets for the internship demo, measured on synthetic data. "Today" figures are
 | Metric | Today | Target |
 |---|---|---|
 | Time to answer an ad-hoc business question | 2–5 days | **< 1 minute** |
-| Time to produce the weekly MIS report | 4–8 hours by hand | **0 hours** (automatic, delivered by Monday 9 AM) |
+| Time to produce the weekly MIS report | 4–8 hours by hand | **0 hours** (automatic, ready for accountant review by Monday 9 AM) |
 | Ad-hoc data requests to the accountant | ~10 per week | **≤ 2 per week** |
 | Numbers in reports that match the source books | Not checked | **100%** (all KPIs from tested tools, checked in evals) |
 | Overdue receivables > 60 days found and acted on | Monthly at best | **Weekly** |
