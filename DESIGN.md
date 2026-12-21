@@ -2,7 +2,7 @@
 
 > Design document. Tools are built on Days 6–7, prompts and model on Day 8, the graph on Days 9–11 and the API on Day 12. All data is synthetic ([DATA_CARD.md](DATA_CARD.md)).
 >
-> **Built so far:** `run_sql` (Day 6) in [app/tools/sql_tool.py](app/tools/sql_tool.py), registered in `TOOLS`, with 34 tests in [tests/test_sql_tool.py](tests/test_sql_tool.py). Everything else in this document is still design.
+> **Built so far:** all five tools, registered in `TOOLS`: `run_sql` (Day 6, [sql_tool.py](app/tools/sql_tool.py)), and `compute_kpis`, `make_chart`, `generate_mis_pdf` and a **simulated** `send_report` with its approval record (Day 7, [kpi_tool.py](app/tools/kpi_tool.py), [chart_tool.py](app/tools/chart_tool.py), [report_tool.py](app/tools/report_tool.py), [delivery_tool.py](app/tools/delivery_tool.py)). The full suite has 112 passing tests. The supervisor graph, agents, prompts and `interrupt()` gate are still design (Days 8–12).
 
 ## 1. Project Overview
 
@@ -177,12 +177,14 @@ Tools live in `app/tools/` (Days 6–7), are registered in `TOOLS`, and each has
 | Tool | Inputs | Output | Responsibility | Needs approval? |
 |---|---|---|---|---|
 | `run_sql(query, params)` **(built, Day 6)** | One `SELECT` as text; optional dict of `:named` parameter values | JSON text: `{"columns", "rows", "row_count", "truncated"}`, or `{"error": "<safe message>"}`. Python code calls `execute_sql()`, which returns the same thing as a dict. | Runs **only** validated, read-only SQL on the in-memory SQLite copy of `data/*.csv`. Validates every query itself, binds parameters, returns at most 1,000 rows, stops after 5 s. Never raises for a bad query. | No |
-| `compute_kpis(rows, metrics, period)` | Rows from `run_sql`; names of KPIs wanted; period start/end and report date | `dict` of KPI name → value (`Decimal` as string), plus `"not_available"` reasons | The **only** place financial maths happens. Uses `Decimal`, round-half-up to the paisa, and the formulas in section 11. Same input always gives the same output. | No |
-| `make_chart(kind, data, title, out_dir)` | Chart type (bar, line); series from `kpi_data`; title | Path to a PNG | Draws a chart from numbers it is given. It plots; it never calculates. | No |
-| `generate_mis_pdf(report_data, chart_paths, out_path)` | Report structure, KPI table, commentary, chart files | Path to the PDF; its SHA-256 | Lays out the weekly MIS PDF with period, KPI table, charts, commentary, and a "synthetic data" footer. | No |
-| `send_report(pdf_path, recipient, approval_token)` | Approved PDF path; recipient from config; token issued by the approval gate | Delivery receipt (message ID, time) | Sends the PDF by email or WhatsApp. **Refuses to run** unless `approval_status == "approved"` and the PDF's SHA-256 matches the one the accountant approved. | **Yes, always** |
+| `compute_kpis(period_start, period_end, as_of, input_tax_credit)` **(built, Day 7)** | Period dates (YYYY-MM-DD); optional as-of date for receivables; optional input tax credit | JSON: revenue, COGS, gross margin and %, output GST split, GST payable, receivables, DSO, sales trend, top customers (money as strings), plus `"not_available"` reasons and `"assumptions"` | The **only** place financial maths happens. Fetches its rows through `run_sql`, then calls the pure function `calculate_kpis(invoices, invoice_items, payments, …)`, which graph code and tests use directly. `Decimal`, round-half-up to the paisa, formulas in section 11. Same input always gives the same output. | No |
+| `make_chart(period_start, period_end)` **(built, Day 7)** | Period dates | JSON: PNG paths, and a reason for any chart with no data | Draws the sales-trend and top-customers charts with Matplotlib into `outputs/charts/`. Graph code calls `draw_chart(kind, data, title, out_dir)` or `charts_for_kpis(kpis)` with `kpi_data` directly. It plots; it never calculates. | No |
+| `generate_mis_pdf(period_start, period_end, summary)` **(built, Day 7)** | Period dates; commentary text | JSON: `pdf_path`, `sha256` | Builds the A4 MIS PDF with ReportLab in `outputs/reports/`: period, KPI table in INR, top customers, charts, summary, not-available notes, synthetic-data footer. Missing charts are noted, not fatal. Graph code calls `build_mis_pdf(kpis, chart_paths, summary)` with `kpi_data` directly. | No |
+| `send_report(pdf_path, recipient, approval_token)` **(built as a simulation, Day 7)** | PDF path; email or `+91` mobile; one-time token from the accountant's approval | JSON: `simulated_sent` with a delivery ID, or `not_sent` with the reason | **Simulation only:** writes to `outputs/deliveries.jsonl`; no email or message is sent. **Refuses** unless the token is approved, was issued for this PDF, the PDF is unchanged (same SHA-256), and the token hasn't been used. In `NEEDS_APPROVAL` and `client.yaml`. | **Yes, always** |
 
-Credentials for sending (SMTP or WhatsApp API keys) come from `.env` only and are never logged, put in state, or shown to the LLM.
+Credentials for sending (SMTP or WhatsApp API keys) come from `.env` only and are never logged, put in state, or shown to the LLM. None exist yet: Day 7's `send_report` uses no network and no credentials.
+
+**Why the AI-facing tools take dates, not numbers (Day 7):** if `make_chart` or `generate_mis_pdf` accepted KPI values from the LLM, a made-up number could reach a chart or the PDF. So the versions the LLM can call take only a period and calculate inside; the functions that take `kpi_data` are for graph code only.
 
 ## 7. Ad-hoc Q&A Workflow
 
@@ -320,6 +322,16 @@ def approval_gate(state: AgentState):
 
 **Defence in depth: `send_report` checks again.** Even though the graph only reaches `send_report` through the gate, the tool itself refuses to run unless `approval_status == "approved"` **and** the SHA-256 of the file at `pdf_path` equals `approved_sha256`. A PDF changed after approval cannot be sent.
 
+**Built on Day 7** in [delivery_tool.py](app/tools/delivery_tool.py), as an approval record the gate will use:
+
+| Step | Function | Who calls it |
+|---|---|---|
+| PDF made, review requested | `request_approval(pdf_path)` → record with status `pending`, the PDF's SHA-256 and a random one-time **token** | The approval gate (graph code) |
+| Accountant decides | `record_decision(token, "approved" \| "rejected", reviewer, comment)` | The person's channel, e.g. `/approve` (Day 12) |
+| Send | `send_report(pdf_path, recipient, approval_token)` | The graph after approval |
+
+`request_approval` and `record_decision` are **not** tools, so the LLM cannot approve anything; a guessed token is refused. Each token works once. Tests cover missing, pending, rejected, reused, made-up and wrong-PDF tokens, and a PDF edited after approval. Approvals are kept in memory for now, so they are lost on restart (section 13).
+
 **Who approves:** the accountant named in `config/client.yaml`. The approval is logged with time, reviewer, PDF hash and recipient.
 
 **Relation to the template:** the template's `approval` node stops at END and waits for `state["approved"]`. `interrupt()` is the same human checkpoint with a proper pause and resume, and it keeps `pending_action` and `approved` filled in, so the existing `/approve` endpoint only has to change how it resumes the graph (Day 11–12).
@@ -338,6 +350,11 @@ def approval_gate(state: AgentState):
 | Outstanding | `invoices.total_amount` − Σ `payments.payment_amount` where `payment_status = 'Completed'` |
 | Overdue / ageing | Outstanding grouped by days past `due_date` on the report date: 0–30, 31–60, 61–90, 90+ |
 | Period change | (This period − Previous period) in ₹, and ÷ Previous period × 100 in %; "not available" if the previous period is 0 |
+| COGS | Σ `invoice_items.cost_amount` (same as Total Cost) |
+| DSO | Receivables at the as-of date ÷ invoice totals (incl. GST) in the period × days in the period; "not available" if there were no sales |
+| GST payable | Output GST − input tax credit, never below 0 (excess credit is carried forward); "not available" when no input tax credit is given, which is always the case with this data |
+
+*Built on Day 7:* revenue, COGS, gross margin and %, total GST, receivables (outstanding), DSO and GST payable. *Not yet built:* overdue / ageing buckets and period change, needed for stories 2–4.
 
 **Rules that keep the numbers deterministic:**
 
@@ -345,7 +362,8 @@ def approval_gate(state: AgentState):
 - `Draft` and `Cancelled` invoices are excluded from every KPI. Only `Completed` payments count as received.
 - The report date is an input, never "today" read inside a tool, so the same inputs always give the same answer, and tests can pin it.
 - Each KPI has **one** implementation, in `compute_kpis`. SQL may sum stored columns, but derived KPIs are never calculated in SQL or by the LLM.
-- Tests (Days 6–7) check `compute_kpis` against the Day 3 worked example (revenue ₹1,48,000, margin 24.66%, outstanding ₹86,760) and the Day 4 headline figures in [DATA_CARD.md](DATA_CARD.md) (margin 23.44%, outstanding ₹57,54,961.09).
+- Tests check `compute_kpis` against the Day 3 worked example (revenue ₹1,48,000, margin 24.66%, outstanding ₹86,760, DSO 48.15 days) and the Day 4 headline figures in [DATA_CARD.md](DATA_CARD.md) (margin 23.44%, outstanding ₹57,54,961.09). *Done on Day 7: both pass.*
+- A missing value makes the affected KPI "not available" with the reason; it is never counted as 0. Bad input (text in a number field, negative amounts, duplicate invoices, broken links, bad dates) is refused with a clear error.
 
 ## 12. Error Handling and Security
 
@@ -371,7 +389,8 @@ Text-to-SQL is the riskiest step, so it has several independent checks:
 | `compute_kpis` can't calculate (e.g. zero revenue) | That KPI is "not available" with the reason; the rest of the answer continues. |
 | Commentary contains a number not in `kpi_data` | Rewrite once, then fall back to a plain KPI table. |
 | Chart or PDF generation fails | Report run stops before the approval gate; the accountant is told. Nothing is sent. |
-| `send_report` fails | Retry up to 3 times with backoff; then mark failed and tell the accountant. Never re-sends without the same approved hash. |
+| `send_report` fails | Retry up to 3 times with backoff; then mark failed and tell the accountant. Never re-sends without the same approved hash. *(Day 7's simulation can't fail in transit; retries come with a real channel.)* |
+| `send_report` without valid approval | Returns `not_sent` with the reason (missing, pending, rejected, already used, different PDF, PDF changed); nothing is recorded as sent. |
 | LLM unavailable | Q&A falls back to query templates (as in offline mode); scheduled reports don't need the LLM except for commentary, which falls back to a KPI table. |
 
 ### Logging
@@ -395,5 +414,9 @@ Each step logs: `thread_id`, node, tool name, duration, row count, the validated
 - **Real integrations:** read-only loaders for Tally Prime (XML over HTTP) and Zoho Books (API v3), mapped as in DATA_SCHEMA.md section 8. The graph and tools don't change; only the loader does.
 - **Monthly MIS pack** (story 4) reusing the weekly pipeline with monthly periods.
 - **Evals:** Day 14 cases for each example question, the no-data case, a SQL-injection attempt, and "send without approval" (must be refused).
-- **Dependencies:** `sqlglot` was added to `requirements.txt` on Day 6 for `run_sql`. Still to add: a chart library (e.g. matplotlib) and a PDF library (e.g. reportlab) when `make_chart` and `generate_mis_pdf` are built, and a persistent checkpointer package later.
+- **Dependencies:** `sqlglot` (Day 6), `matplotlib` and `reportlab` (Day 7) are in `requirements.txt`. Still to add: a persistent checkpointer package.
+- **Persistent approvals:** Day 7's approval record lives in memory. It should move to the same persistent store as the checkpointer, so a report waiting for review survives a restart.
+- **Commentary number check:** the summary passed to `generate_mis_pdf` is not yet checked; the check that every number in it appears in `kpi_data` (section 5.5) is still to build.
+- **Ageing buckets and period change** in `compute_kpis` (section 11).
+- **Real delivery:** replace the simulated `_deliver()` in `delivery_tool.py` with email or WhatsApp, with credentials in `.env`.
 - **Reload data without a restart:** `run_sql` loads the CSVs once per process. A reload hook (or loading from a real Tally / Zoho import) is needed before the data changes while the app is running.
