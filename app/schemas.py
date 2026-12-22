@@ -59,6 +59,17 @@ class RoutingDecision(BaseModel):
         return self
 
 
+class SqlPlan(BaseModel):
+    """The SQL Agent's query for a question no fixed template covers (Day 9). run_sql still
+    validates it; this schema only checks its shape."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query: str = Field(min_length=1, max_length=4000, description="One read-only SELECT with :named placeholders.")
+    params: dict[str, str | int | float] = Field(default_factory=dict, description="Values for the placeholders.")
+    explanation: str = Field(min_length=1, max_length=300, description="One sentence on what the query fetches.")
+
+
 class Commentary(BaseModel):
     """The Commentary Writer's explanation of tool results. Contains no figures of its own."""
 

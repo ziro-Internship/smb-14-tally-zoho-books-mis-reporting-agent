@@ -1,0 +1,155 @@
+"""Planning for the graph (Day 9): which period a question means, and which rows to fetch.
+
+All of this is plain Python with fixed rules, so the same question always gets the same plan:
+- Period words ("this month", "Q2", "last week") are measured from a REPORT DATE, never from
+  today's clock. The default report date is the latest invoice date in the data (the synthetic
+  books end in December 2025), overridable with MIS_REPORT_DATE or state["report_date"].
+- Quarters follow the Indian financial year: Q1 = April-June.
+- A question a fixed template covers gets a template plan. Otherwise, with a real LLM, the SQL
+  Agent writes one SELECT (checked again by run_sql); offline, the agent says it can't answer yet.
+"""
+import calendar
+import os
+import re
+from datetime import date, timedelta
+from typing import Any
+
+from langchain_core.messages import HumanMessage, SystemMessage
+from pydantic import ValidationError
+from sqlglot import exp, parse_one
+
+from app.agents import is_offline, load_prompt
+from app.schemas import SqlPlan
+from app.tools.sql_tool import UnsafeQueryError, execute_sql, validate_sql
+
+MONTHS = {name.lower(): i for i, name in enumerate(calendar.month_name) if name}
+MONTHS.update({name.lower(): i for i, name in enumerate(calendar.month_abbr) if name})
+
+
+class PlanError(ValueError):
+    """The question can't be turned into a plan. Message is safe to show."""
+
+
+# ---------------------------------------------------------------- dates and periods
+
+def default_report_date() -> date:
+    """MIS_REPORT_DATE if set, else the latest live invoice date in the data, else today."""
+    if os.getenv("MIS_REPORT_DATE"):
+        return date.fromisoformat(os.environ["MIS_REPORT_DATE"])
+    result = execute_sql("SELECT MAX(invoice_date) AS last_date FROM invoices "
+                         "WHERE status NOT IN ('Draft', 'Cancelled')")
+    last = (result.get("rows") or [{}])[0].get("last_date")
+    return date.fromisoformat(last) if last else date.today()
+
+
+def _month(year: int, month: int) -> tuple[date, date]:
+    return date(year, month, 1), date(year, month, calendar.monthrange(year, month)[1])
+
+
+def _fy_quarter(d: date, offset: int = 0) -> tuple[date, date]:
+    """Indian financial-year quarter containing d (Q1 = Apr-Jun). offset=-1 is the quarter before."""
+    months = d.year * 12 + (d.month - 1)              # months since year 0
+    first = months - (d.month - 4) % 3 + offset * 3    # first month of the quarter
+    start_year, start_month = divmod(first, 12)
+    end_year, end_month = divmod(first + 2, 12)
+    return date(start_year, start_month + 1, 1), _month(end_year, end_month + 1)[1]
+
+
+def resolve_period(text: str, report_date: date) -> dict[str, str]:
+    """Turn period words into {"start", "end", "label"}. Default: the year to date."""
+    t = (text or "").lower()
+    rd = report_date
+
+    def out(start: date, end: date, label: str) -> dict[str, str]:
+        return {"start": start.isoformat(), "end": end.isoformat(), "label": label}
+
+    if re.search(r"\b(last|previous|prior) week\b", t):
+        return out(rd - timedelta(days=13), rd - timedelta(days=7), "the previous 7 days")
+    if re.search(r"\b(this|current) week\b|\bweekly\b|\blast 7 days\b|\bpast week\b", t):
+        return out(rd - timedelta(days=6), rd, f"the week ending {rd.isoformat()}")
+    if re.search(r"\b(last|previous|prior) month\b", t):
+        first = rd.replace(day=1) - timedelta(days=1)
+        return out(*_month(first.year, first.month), first.strftime("%B %Y"))
+    if re.search(r"\b(this|current) month\b", t):
+        return out(*_month(rd.year, rd.month), rd.strftime("%B %Y"))
+    if re.search(r"\b(last|previous|prior) quarter\b", t):
+        start, end = _fy_quarter(rd, -1)
+        return out(start, end, f"the previous quarter ({start.isoformat()} to {end.isoformat()})")
+    if re.search(r"\b(this|current) quarter\b|\bquarterly\b", t):
+        start, end = _fy_quarter(rd)
+        return out(start, end, f"this quarter ({start.isoformat()} to {end.isoformat()})")
+    q = re.search(r"\bq([1-4])\b", t)
+    if q:
+        fy_start_year = rd.year if rd.month >= 4 else rd.year - 1
+        start, end = _fy_quarter(date(fy_start_year, 4, 1), int(q.group(1)) - 1)
+        return out(start, end, f"Q{q.group(1)} FY {fy_start_year}-{str(fy_start_year + 1)[2:]}")
+    for name, number in MONTHS.items():
+        if re.search(rf"\b{name}\b", t) and not (name == "may" and re.search(r"\bmay (i|we|you)\b", t)):
+            return out(*_month(rd.year, number), date(rd.year, number, 1).strftime("%B %Y"))
+    if re.search(r"\bmonthly\b", t):  # after month names: "monthly report for November" = November
+        return out(*_month(rd.year, rd.month), rd.strftime("%B %Y"))
+    return out(date(rd.year, 1, 1), rd, f"{rd.year} year to date (up to {rd.isoformat()})")
+
+
+# ---------------------------------------------------------------- plans
+
+TOP_CUSTOMERS = re.compile(r"\btop\s*(\d+)?\s*customers?\b|\b(which|what|who)\b.*\bcustomers?\b.*\b"
+                           r"(highest|most|best|largest|biggest|top)\b|\b(highest|most|best|largest|biggest)\b.*"
+                           r"\bcustomers?\b")
+KPI_SUMMARY = re.compile(r"\b(revenue|sales|margin|profit|gst|cgst|sgst|igst|dso|receivables?|outstanding|cogs|"
+                         r"cost of goods)\b")
+COMPARE = re.compile(r"\bcompare\b|\bcomparison\b|\bvs\.?\b|\bversus\b|\bgrowth\b|\bchange (in|from)\b")
+NOT_BUILT = {
+    "compare": "Comparing two periods isn't built yet (period change is planned in DESIGN.md section 11). "
+               "Ask about one period at a time, e.g. \"What was revenue in Q2?\"",
+    "ageing": "Overdue invoices and ageing buckets aren't built yet. Ask about total receivables instead, "
+              "e.g. \"How much is outstanding?\"",
+}
+
+
+def plan_question(question: str, report_date: date, llm=None) -> dict[str, Any]:
+    """Plan for an AD_HOC_QA question. kind = "kpi" (fixed template), "rows" (SQL Agent) or raises PlanError."""
+    t = (question or "").lower()
+    period = resolve_period(t, report_date)
+    if COMPARE.search(t):
+        raise PlanError(NOT_BUILT["compare"])
+    top = TOP_CUSTOMERS.search(t)
+    if top:
+        number = re.search(r"\btop\s*(\d+)\b", t)
+        top_n = max(1, min(int(number.group(1)), 50)) if number else 5
+        rank_by = "gross_margin" if re.search(r"\bmargin|\bprofit", t) else "revenue"
+        return {"kind": "kpi", "intent": "top_customers", "period": period, "top_n": top_n, "rank_by": rank_by}
+    if re.search(r"\boverdue\b|\bageing\b|\baging\b|\bpast due\b", t) and is_offline(llm):
+        raise PlanError(NOT_BUILT["ageing"])
+    if KPI_SUMMARY.search(t):
+        return {"kind": "kpi", "intent": "kpi_summary", "period": period, "top_n": 5, "rank_by": "revenue"}
+    if llm is None or is_offline(llm):
+        raise PlanError("I can answer questions about sales, gross margin, GST, receivables, DSO and top "
+                        "customers for a period. Try \"Show me the top 5 customers by gross margin.\"")
+    return plan_sql_with_llm(question, period, llm)
+
+
+def plan_sql_with_llm(question: str, period: dict[str, str], llm) -> dict[str, Any]:
+    """The SQL Agent: the LLM writes one SELECT (structured output), checked before it's accepted."""
+    try:
+        plan = llm.with_structured_output(SqlPlan).invoke([
+            SystemMessage(content=load_prompt("sql_agent")),
+            HumanMessage(content=f"Question: {question}\nPeriod: {period['start']} to {period['end']}"),
+        ])
+        plan = plan if isinstance(plan, SqlPlan) else SqlPlan.model_validate(plan)
+        validate_sql(plan.query)
+        if any(isinstance(node, exp.Star) for node in parse_one(plan.query, read="sqlite").walk()):
+            raise UnsafeQueryError("The SQL Agent must name its columns (no SELECT *).")
+    except (ValidationError, UnsafeQueryError, ValueError, TypeError) as e:
+        raise PlanError(f"I couldn't build a safe query for that question ({e}). Please rephrase it.") from None
+    return {"kind": "rows", "intent": "sql_agent", "period": period, "queries": {"rows": (plan.query, plan.params)},
+            "explanation": plan.explanation}
+
+
+def plan_mis_report(report_date: date, text: str = "") -> dict[str, Any]:
+    """The MIS report covers the 7 days ending on the report date (DESIGN.md section 8), unless the
+    request names a period ("monthly MIS report for November")."""
+    asked = resolve_period(text, report_date)
+    no_period_words = asked == resolve_period("", report_date)
+    period = resolve_period("this week", report_date) if no_period_words else asked
+    return {"kind": "mis", "intent": "weekly_mis", "period": period, "top_n": 5, "rank_by": "revenue"}

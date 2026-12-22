@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel, Field
 
-from app.graph import build_graph
+from app.graph import build_graph, is_waiting_for_approval, resume_approval
 
 load_dotenv()
 app = FastAPI(title="Agent API")
@@ -19,6 +19,8 @@ class ChatIn(BaseModel):
 class ApproveIn(BaseModel):
     thread_id: str = Field(min_length=1, max_length=100)
     approve: bool
+    reviewer: str = Field(default="accountant", min_length=1, max_length=100)
+    comment: str = Field(default="", max_length=1000)
 
 
 @app.get("/health")
@@ -34,11 +36,10 @@ def chat(body: ChatIn):
 
 @app.post("/approve")
 def approve(body: ApproveIn):
+    """Day 9: the MIS flow pauses in approval_node (a LangGraph interrupt). This resumes it with the
+    person's decision; only "approved" lets send_report_node run."""
     config = {"configurable": {"thread_id": body.thread_id}}
-    if not body.approve:
-        graph.update_state(config, {"pending_action": None})
-        return {"reply": "Okay, I won't do that.", "pending_action": None}
-    # Run the waiting tool call, then let the agent answer.
-    graph.update_state(config, {"approved": True}, as_node="agent")
-    out = graph.invoke(None, config)
+    if not is_waiting_for_approval(graph, config):
+        return {"reply": "Nothing is waiting for approval.", "pending_action": None}
+    out = resume_approval(graph, config, body.approve, body.reviewer, body.comment)
     return {"reply": out["messages"][-1].content, "pending_action": out.get("pending_action")}

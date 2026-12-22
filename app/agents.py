@@ -220,7 +220,10 @@ def template_commentary(kpis: dict[str, Any]) -> Commentary:
                      + (f", or {kpis['dso_days']} days of sales (DSO)." if kpis.get("dso_days") is not None else "."))
     observations = []
     top = kpis.get("top_customers") or []
-    if top:
+    if top and kpis.get("top_customers_ranked_by") == "gross_margin" and top[0].get("gross_margin") is not None:
+        observations.append(f"Largest customer by gross margin: {top[0]['customer_id']} at "
+                            f"{format_inr(top[0]['gross_margin'])}.")
+    elif top:
         observations.append(f"Largest customer by revenue: {top[0]['customer_id']} at {format_inr(top[0]['revenue'])}.")
     gst = kpis.get("gst") or {}
     if gst:

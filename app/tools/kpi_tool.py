@@ -105,7 +105,8 @@ def _check_rows(name: str, rows: Any) -> list[dict]:
 
 def calculate_kpis(invoices: list[dict], invoice_items: list[dict], payments: list[dict],
                    period_start: Any, period_end: Any, as_of: Any = None,
-                   input_tax_credit: Any = None, top_n: int = 5) -> dict[str, Any]:
+                   input_tax_credit: Any = None, top_n: int = 5,
+                   rank_by: str = "revenue") -> dict[str, Any]:
     """Calculate the MIS KPIs for invoices dated period_start..period_end (both inclusive).
 
     invoices, invoice_items, payments: rows with the DATA_SCHEMA.md column names, as returned by
@@ -113,6 +114,7 @@ def calculate_kpis(invoices: list[dict], invoice_items: list[dict], payments: li
     and DSO need them.
     as_of: date for receivables and DSO (default: period_end).
     input_tax_credit: GST paid on purchases for the period, if known.
+    top_n, rank_by: how many top customers to list, ranked by "revenue" or "gross_margin".
     Returns Decimal values (None = not available; the reason is in "not_available").
     """
     invoices = _check_rows("invoices", invoices)
@@ -125,8 +127,10 @@ def calculate_kpis(invoices: list[dict], invoice_items: list[dict], payments: li
     if as_of < end:
         raise KPIInputError("as_of must be on or after period_end.")
     itc = to_decimal(input_tax_credit, "input_tax_credit", "input")
-    if not isinstance(top_n, int) or top_n < 1:
+    if not isinstance(top_n, int) or isinstance(top_n, bool) or top_n < 1:
         raise KPIInputError("top_n must be a positive whole number.")
+    if rank_by not in ("revenue", "gross_margin"):
+        raise KPIInputError("rank_by must be 'revenue' or 'gross_margin'.")
 
     by_id: dict[str, dict] = {}
     for inv in invoices:
@@ -244,13 +248,17 @@ def calculate_kpis(invoices: list[dict], invoice_items: list[dict], payments: li
     else:
         dso = money(receivables / credit_sales * days)
 
-    top = sorted(cust_rev.items(), key=lambda kv: (-kv[1], kv[0]))[:top_n]
-    top_customers = []
-    for cid, rev in top:
+    customers = []
+    for cid, rev in cust_rev.items():
         cost = cust_cost.get(cid)
         gm = None if cost is None or missing_revenue else money(rev - cost)
-        top_customers.append({"customer_id": cid, "revenue": money(rev), "gross_margin": gm,
-                              "gross_margin_pct": None if gm is None else percent(gm, money(rev))})
+        customers.append({"customer_id": cid, "revenue": money(rev), "gross_margin": gm,
+                          "gross_margin_pct": None if gm is None else percent(gm, money(rev))})
+    if rank_by == "gross_margin" and any(c["gross_margin"] is None for c in customers):
+        not_available["top_customers"] = "Some customers have no cost data, so they can't be ranked by gross margin."
+        top_customers = []
+    else:
+        top_customers = sorted(customers, key=lambda c: (-c[rank_by], c["customer_id"]))[:top_n]
 
     return {
         "period": {"start": start, "end": end, "as_of": as_of, "days": days},
@@ -269,6 +277,7 @@ def calculate_kpis(invoices: list[dict], invoice_items: list[dict], payments: li
         "dso_days": dso,
         "sales_trend": [{"date": d, "revenue": money(v)} for d, v in sorted(trend.items())],
         "top_customers": top_customers,
+        "top_customers_ranked_by": rank_by,
         "not_available": not_available,
         "assumptions": ASSUMPTIONS,
     }
@@ -276,9 +285,9 @@ def calculate_kpis(invoices: list[dict], invoice_items: list[dict], payments: li
 
 # ---------------------------------------------------------------- the tool (fetches rows with run_sql)
 
-def kpis_for_period(period_start: str, period_end: str, as_of: str | None = None,
-                    input_tax_credit: str | None = None) -> dict[str, Any]:
-    """Fetch the rows needed with run_sql's execute_sql, then calculate. Raises KPIInputError."""
+def kpi_queries(period_start: Any, period_end: Any, as_of: Any = None) -> dict[str, tuple[str, dict]]:
+    """The read-only queries calculate_kpis needs, as {table: (sql, params)}. Shared by the
+    compute_kpis tool and the graph's sql_node, so both fetch exactly the same rows."""
     end = to_date(period_end, "period_end")
     cutoff = to_date(as_of, "as_of") if as_of else end
     queries = {
@@ -292,9 +301,15 @@ def kpis_for_period(period_start: str, period_end: str, as_of: str | None = None
                      "WHERE i.invoice_date <= :cutoff AND p.payment_date <= :cutoff"),
     }
     params = {"start": str(to_date(period_start, "period_start")), "end": str(end), "cutoff": str(cutoff)}
+    return {name: (sql, {k: v for k, v in params.items() if f":{k}" in sql}) for name, sql in queries.items()}
+
+
+def kpis_for_period(period_start: str, period_end: str, as_of: str | None = None,
+                    input_tax_credit: str | None = None) -> dict[str, Any]:
+    """Fetch the rows needed with run_sql's execute_sql, then calculate. Raises KPIInputError."""
     rows = {}
-    for name, sql in queries.items():
-        result = execute_sql(sql, {k: v for k, v in params.items() if f":{k}" in sql})
+    for name, (sql, params) in kpi_queries(period_start, period_end, as_of).items():
+        result = execute_sql(sql, params)
         if "error" in result:
             raise KPIInputError(f"Could not read {name}: {result['error']}")
         if result["truncated"]:

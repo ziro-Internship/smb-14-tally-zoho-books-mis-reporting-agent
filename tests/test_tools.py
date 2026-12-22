@@ -223,3 +223,38 @@ def test_tool_matches_data_card_on_real_data():
 def test_tool_returns_safe_error_for_bad_period():
     result = json.loads(compute_kpis.invoke({"period_start": "2025-06-30", "period_end": "2025-04-01"}))
     assert result == {"error": "period_start is after period_end."}
+
+
+# ================================================================ Day 9: top customers by gross margin
+# Day 3 sample: C001 sales 40,000 margin 12,000; C002 sales 48,000 margin 14,000; C003 sales 60,000 margin 10,500.
+
+def test_top_customers_rank_by_revenue_by_default():
+    k = kpis()
+    assert [c["customer_id"] for c in k["top_customers"]] == ["C003", "C002", "C001"]
+    assert k["top_customers_ranked_by"] == "revenue"
+
+
+def test_top_customers_rank_by_gross_margin():
+    k = kpis(rank_by="gross_margin")
+    assert [(c["customer_id"], c["gross_margin"]) for c in k["top_customers"]] == [
+        ("C002", Decimal("14000.00")), ("C001", Decimal("12000.00")), ("C003", Decimal("10500.00"))]
+    assert k["top_customers"][0]["gross_margin_pct"] == Decimal("29.17")
+    assert k["top_customers_ranked_by"] == "gross_margin"
+
+
+def test_top_n_limits_the_list():
+    assert [c["customer_id"] for c in kpis(rank_by="gross_margin", top_n=2)["top_customers"]] == ["C002", "C001"]
+
+
+def test_gross_margin_ranking_needs_every_cost():
+    items = copy.deepcopy(ITEMS)
+    items[2]["cost_amount"] = None
+    k = kpis(items=items, rank_by="gross_margin")
+    assert k["top_customers"] == []
+    assert "top_customers" in k["not_available"]
+
+
+@pytest.mark.parametrize("kw", [{"rank_by": "profit"}, {"top_n": 0}, {"top_n": True}, {"top_n": "5"}])
+def test_bad_ranking_arguments_are_refused(kw):
+    with pytest.raises(KPIInputError):
+        kpis(**kw)

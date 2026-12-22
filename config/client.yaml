@@ -10,3 +10,5 @@ currency: INR
 needs_approval:
   - send_message
   - send_report   # Day 7: the accountant approves the MIS PDF first
+# Day 9: who receives the approved MIS report (simulated delivery only; example.com is a reserved demo domain)
+report_recipient: owner@example.com
