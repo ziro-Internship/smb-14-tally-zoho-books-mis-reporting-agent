@@ -11,7 +11,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.graph.message import add_messages
 
-import app.graph as graph_module
+import app.nodes as nodes_module
 from app.graph import build_graph, is_waiting_for_approval, resume_approval
 from app.llm import OfflineLLM
 from app.planning import default_report_date, plan_mis_report, resolve_period
@@ -290,7 +290,7 @@ def test_sql_failure_stops_with_a_safe_message(graph, monkeypatch):
         def invoke(_args):
             return json.dumps({"error": "The accounting data could not be loaded."})
 
-    monkeypatch.setattr(graph_module, "run_sql", BrokenSql)
+    monkeypatch.setattr(nodes_module, "run_sql", BrokenSql)
     out = ask(build_graph(OfflineLLM()), "broken", "What was revenue last month?")
     assert "could not be run" in reply(out) and "could not be loaded" in reply(out)
     assert out.get("kpi_data") is None and "INR" not in reply(out)  # no figures without data
@@ -302,13 +302,13 @@ def test_kpi_failure_stops_with_a_safe_message(monkeypatch):
     def boom(*_a, **_k):
         raise KPIInputError("Invoice INV-X has no total amount.")
 
-    monkeypatch.setattr(graph_module, "calculate_kpis", boom)
+    monkeypatch.setattr(nodes_module, "calculate_kpis", boom)
     out = ask(build_graph(OfflineLLM()), "kpifail", "What was revenue last month?")
     assert "could not be calculated" in reply(out) and "INR" not in reply(out)
 
 
 def test_missing_recipient_stops_before_approval(graph, monkeypatch, out):
-    monkeypatch.setattr(graph_module, "load_client_config", lambda: {})
+    monkeypatch.setattr(nodes_module, "load_client_config", lambda: {})
     result = ask(graph, "norecipient", "Prepare the weekly MIS report")
     assert "No report recipient" in reply(result)
     assert not is_waiting_for_approval(graph, config("norecipient")) and deliveries(out) == []
