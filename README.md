@@ -27,7 +27,22 @@ Owners, founders and operations or finance heads of Indian small businesses (₹
 | `generate_mis_pdf` ([report_tool.py](app/tools/report_tool.py)) | Builds the weekly MIS PDF with ReportLab: period, KPI table in INR, top customers, charts and summary. A missing chart is noted in the report instead of breaking it. |
 | `send_report` ([delivery_tool.py](app/tools/delivery_tool.py)) | **Simulated** delivery only (nothing is emailed or messaged). Sends only with the accountant's one-time approval token for that exact, unchanged PDF. Missing, pending or rejected approval means "not sent". The AI has no way to approve. |
 
-The AI passes these tools dates, never numbers, so it can't feed in figures. Charts, PDFs and the delivery log go to `outputs/`, which git ignores. GST payable shows as "not available" until input tax credit (purchase GST) data exists. The tools are covered by 70 new tests in [tests/test_tools.py](tests/test_tools.py) and [tests/test_report_tools.py](tests/test_report_tools.py), and the full suite has 112 passing tests.
+The AI passes these tools dates, never numbers, so it can't feed in figures. Charts, PDFs and the delivery log go to `outputs/`, which git ignores. GST payable shows as "not available" until input tax credit (purchase GST) data exists. The tools are covered by 70 new tests in [tests/test_tools.py](tests/test_tools.py) and [tests/test_report_tools.py](tests/test_report_tools.py), and the full suite had 112 passing tests at the end of Day 7.
+
+**AI agents and prompts (Day 8):** two AI roles from [DESIGN.md](DESIGN.md), in [app/agents.py](app/agents.py), each returning a Pydantic structured output ([app/schemas.py](app/schemas.py)):
+
+- **Supervisor** ([prompt](app/prompts/supervisor.md)): routes each request as `AD_HOC_QA`, `MIS_REPORT`, `CLARIFICATION` or `ERROR`. Clear requests are routed by fixed rules, so the same question always goes the same way; the AI is asked only when the rules can't decide, and an invalid answer becomes a clarification question. Requests for data that doesn't exist (expenses, bank balance), to change records, or to send without approval are refused.
+- **Commentary Writer** ([prompt](app/prompts/commentary.md)): explains tool results in plain English. Every draft is checked in code: a number or date not in the tool results, a missing "not available" item, or a claim that a report was sent without confirmed delivery fails the check. A failing draft gets one retry, then a fixed template that only quotes tool results is used.
+
+Each agent gets only the tools it needs, and **no agent can call `send_report`**: sending happens only after the accountant approves. The model and API key come from `.env` (`LLM_MODEL`), with temperature 0. Without them the agent runs offline using the rules and the template, so tests and CI need no API key. 69 tests in [tests/test_agents.py](tests/test_agents.py) use fake models (no paid calls); the full suite had 181 passing tests at the end of Day 8.
+
+**The running agent (Day 9):** [app/graph.py](app/graph.py) wires the agents and tools into one LangGraph graph. The Supervisor sends each request down a fixed path:
+
+- **Questions** (e.g. "Show me the top 5 customers by gross margin."): the period is worked out from the question ([app/planning.py](app/planning.py); Indian financial-year quarters, measured from the last date in the data), `run_sql` fetches the real rows, `compute_kpis` does the maths in Python, and the answer's figures and customer names are written by code from those results, followed by the checked commentary.
+- **MIS report**: the same data steps for the week (or a named period), then charts and the PDF are built and the graph **pauses** until the accountant decides. Approved: a simulated delivery to `report_recipient` in [config/client.yaml](config/client.yaml). Rejected or unclear: nothing is sent. Only the approval step leads to `send_report`, and approval sent in the chat itself is ignored.
+- **Unclear requests** get a question back; **unsupported ones** (expenses, changing records, skipping approval) get a plain refusal. Comparing periods and overdue/ageing questions aren't built yet, and the agent says so instead of guessing.
+
+`/chat` asks, and `/approve` gives the accountant's decision ([app/api.py](app/api.py)). Every tool run is recorded in the chat history. 61 tests in [tests/test_graph.py](tests/test_graph.py), [tests/test_api.py](tests/test_api.py) and [tests/test_tools.py](tests/test_tools.py) cover the routing, the real-data answers and the approval pause, with fake or offline models; the full suite has 236 passing tests and the evals pass 6 of 6.
 
 ## How it works
 <Short explanation + the graph diagram from DESIGN.md.>
