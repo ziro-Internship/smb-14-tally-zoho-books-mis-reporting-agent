@@ -18,8 +18,8 @@ import yaml
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command, interrupt
 
-from app.agents import route_request, write_commentary
-from app.planning import PlanError, default_report_date, plan_mis_report, plan_question
+from app.agents import classify_by_rules, route_request, write_commentary
+from app.planning import PlanError, default_report_date, plan_follow_up, plan_mis_report, plan_question
 from app.schemas import Commentary, TaskType
 from app.state import AgentState
 from app.tools.chart_tool import charts_for_kpis
@@ -117,6 +117,14 @@ def supervisor_node(state: AgentState, llm=None):
              "sql_results": None, "kpi_data": None, "commentary": None, "chart_paths": [], "pdf_path": None,
              "approval_token": None, "approval_status": "not_required", "recipient": None, "delivery": None,
              "error_message": None, "pending_action": None, "approved": False}
+    # Day 10 memory: a short follow-up reuses this thread's last question plan (last_plan is kept
+    # between turns by the checkpointer; other threads have their own). Refusals still win.
+    follow = plan_follow_up(text, state.get("last_plan"), _report_date(state)) if source == "user" else None
+    if follow is not None:
+        rules = classify_by_rules(text)
+        if rules is None or rules.task_type == TaskType.AD_HOC_QA:
+            fresh.update(task_type=TaskType.AD_HOC_QA.value, next_action="sql_agent", query_plan=follow)
+            return fresh
     decision = route_request(text, source, llm)
     fresh.update(task_type=decision.task_type.value, next_action=decision.next_action)
     if decision.task_type == TaskType.CLARIFICATION:
@@ -133,6 +141,8 @@ def supervisor_node(state: AgentState, llm=None):
 
 
 def ad_hoc_qa_node(state: AgentState, llm=None):
+    if state.get("query_plan"):
+        return {}  # already planned by supervisor_node as a follow-up question
     try:
         return {"query_plan": plan_question(state["user_query"], _report_date(state), llm)}
     except PlanError as e:
@@ -194,9 +204,12 @@ def commentary_node(state: AgentState, llm=None):
         notes = "\n".join(f"- {o}" for o in commentary.key_observations)
         missing = "\n".join(f"- {m}" for m in commentary.missing_information)
         text = facts_answer(plan, state["kpi_data"]) + f"\n\n{commentary.summary}"
+        if plan.get("follow_up_of"):
+            text = "Following up on your previous question.\n" + text
         text += f"\n{notes}" if notes else ""
         text += f"\n\nNot available:\n{missing}" if missing else ""
         update["messages"] = [AIMessage(content=text)]
+        update["last_plan"] = {k: plan[k] for k in ("kind", "intent", "period", "top_n", "rank_by")}
     return update
 
 

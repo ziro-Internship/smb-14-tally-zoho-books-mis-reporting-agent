@@ -153,3 +153,45 @@ def plan_mis_report(report_date: date, text: str = "") -> dict[str, Any]:
     no_period_words = asked == resolve_period("", report_date)
     period = resolve_period("this week", report_date) if no_period_words else asked
     return {"kind": "mis", "intent": "weekly_mis", "period": period, "top_n": 5, "rank_by": "revenue"}
+
+
+# ---------------------------------------------------------------- follow-up questions (Day 10 memory)
+
+FOLLOW_UP = re.compile(r"^\s*(and|what about|how about|same (for|but)|now|also|then|ok(ay)?)\b")
+RANK_BY_REVENUE = re.compile(r"\b(by|on)\s+(revenue|sales)\b")
+RANK_BY_MARGIN = re.compile(r"\b(by|on)\s+(gross\s+)?(margin|profit)\b")
+TOP_N = re.compile(r"\btop\s*(\d+)\b")
+OTHER_KPI = re.compile(r"\b(gst|cgst|sgst|igst|dso|receivables?|outstanding|cogs|cost of goods)\b")
+
+
+def plan_follow_up(question: str, previous: dict[str, Any] | None, report_date: date) -> dict[str, Any] | None:
+    """A short follow-up ("what about last month?", "and by revenue?", "top 10?") reuses the thread's
+    previous question plan, changing only what the follow-up names. Returns None if the text is not
+    a follow-up, or there is no previous KPI question to follow. Plain rules: the LLM never fills gaps."""
+    if not previous or previous.get("kind") != "kpi":
+        return None
+    t = (question or "").lower().strip()
+    if COMPARE.search(t):
+        return None  # comparisons are refused by plan_question with an honest message
+    new_period = resolve_period(t, report_date)
+    has_period = new_period != resolve_period("", report_date)
+    by_revenue, by_margin, top = RANK_BY_REVENUE.search(t), RANK_BY_MARGIN.search(t), TOP_N.search(t)
+    other_kpi = OTHER_KPI.search(t)
+    changes = has_period or by_revenue or by_margin or top or other_kpi
+    looks_like_follow_up = FOLLOW_UP.match(t) or len(re.findall(r"\w+", t)) <= 4
+    if not (changes and looks_like_follow_up):
+        return None
+    plan = {k: previous[k] for k in ("kind", "intent", "period", "top_n", "rank_by")}
+    plan["period"] = new_period if has_period else previous["period"]
+    plan["follow_up_of"] = {k: previous[k] for k in ("intent", "period", "top_n", "rank_by")}
+    if other_kpi:
+        plan["intent"] = "kpi_summary"
+    if by_revenue or by_margin or top:
+        plan["intent"] = "top_customers"
+    if by_revenue:
+        plan["rank_by"] = "revenue"
+    if by_margin:
+        plan["rank_by"] = "gross_margin"
+    if top:
+        plan["top_n"] = max(1, min(int(top.group(1)), 50))
+    return plan

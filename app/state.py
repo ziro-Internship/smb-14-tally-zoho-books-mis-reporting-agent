@@ -37,6 +37,10 @@ class AgentState(TypedDict, total=False):
     kpi_data: dict[str, Any] | None          # compute_kpis output (money as strings)
     commentary: dict[str, Any] | None        # the Commentary Writer's structured output
 
+    # Conversation memory (Day 10). NOT cleared between turns: the checkpointer keeps it per thread_id,
+    # so a follow-up ("what about last month?") reuses the last answered question's plan.
+    last_plan: dict[str, Any] | None
+
     # Report (mis_report_node)
     chart_paths: list[str]
     pdf_path: str | None
