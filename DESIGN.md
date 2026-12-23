@@ -2,7 +2,7 @@
 
 > Design document. Tools are built on Days 6–7, prompts and model on Day 8, the graph on Days 9–11 and the API on Day 12. All data is synthetic ([DATA_CARD.md](DATA_CARD.md)).
 >
-> **Built so far:** all five tools, registered in `TOOLS`: `run_sql` (Day 6, [sql_tool.py](app/tools/sql_tool.py)), and `compute_kpis`, `make_chart`, `generate_mis_pdf` and a **simulated** `send_report` with its approval record (Day 7, [kpi_tool.py](app/tools/kpi_tool.py), [chart_tool.py](app/tools/chart_tool.py), [report_tool.py](app/tools/report_tool.py), [delivery_tool.py](app/tools/delivery_tool.py)). The full suite has 112 passing tests. The supervisor graph, agents, prompts and `interrupt()` gate are still design (Days 8–12).
+> **Built so far:** all five tools, registered in `TOOLS`: `run_sql` (Day 6, [sql_tool.py](app/tools/sql_tool.py)), and `compute_kpis`, `make_chart`, `generate_mis_pdf` and a **simulated** `send_report` with its approval record (Day 7, [kpi_tool.py](app/tools/kpi_tool.py), [chart_tool.py](app/tools/chart_tool.py), [report_tool.py](app/tools/report_tool.py), [delivery_tool.py](app/tools/delivery_tool.py)). The Supervisor and Commentary Writer agents with structured outputs (Day 8, [agents.py](app/agents.py)). **Day 9: the supervisor graph runs end to end** ([graph.py](app/graph.py) for routing and wiring, [nodes.py](app/nodes.py) for the nodes, [state.py](app/state.py), [planning.py](app/planning.py)), including the `interrupt()` approval gate and `/approve` resuming it. **Day 10: conversation memory** per `thread_id`, with follow-up questions answered from the thread's previous question (section 3). The full suite has 256 passing tests. Where the build differs from this design, the section says so in an *As built (Day 9)* or *(Day 10)* note. Still design: the rejection-revision loop, period comparison, ageing, the Monday scheduler and a persistent checkpointer.
 
 ## 1. Project Overview
 
@@ -30,11 +30,11 @@ A **supervisor** graph in LangGraph routes each request to a small set of **work
 
 **How it fits the existing code (mentor's template):**
 
-- `app/graph.py` today has `agent → approval → tools`. The supervisor graph **keeps the same idea**: risky tools stop at an approval node first. The `approval` node becomes the HITL gate in front of `send_report`.
+- `app/graph.py` had the template's `agent → approval → tools`. The supervisor graph **keeps the same idea**: risky tools stop at an approval node first. The `approval` node becomes the HITL gate in front of `send_report`. *As built (Day 9): the template graph was replaced; `build_graph(llm, checkpointer)` keeps its signature, so `app/api.py`, the CLI and `evals/run_evals.py` still call it the same way.*
 - `app/state.py`'s `AgentState` is **extended**, not replaced. `messages`, `pending_action` and `approved` stay, so `app/api.py`'s `/chat` and `/approve` endpoints keep working.
 - `app/tools/__init__.py`'s `TOOLS` and `NEEDS_APPROVAL` stay the place where tools are registered. `send_report` joins `NEEDS_APPROVAL` alongside the template's `send_message`, and `config/client.yaml` lists it under `needs_approval`.
 - `app/llm.py`'s `OfflineLLM` stays. In offline mode the SQL Agent uses query templates only (section 5.2), so tests and evals still run without an API key.
-- The `MemorySaver` checkpointer is kept for tests. For real scheduled reports, which may wait days for approval, a persistent checkpointer (e.g. `SqliteSaver`) is needed (section 13).
+- The `MemorySaver` checkpointer is kept for tests. For real scheduled reports, which may wait days for approval, a persistent checkpointer (e.g. `SqliteSaver`) is needed (section 13). *As built (Day 10): `build_graph()` compiles with `MemorySaver` unless another checkpointer is passed in. It holds both the chat memory and the approval pause.*
 
 **Data access.** On `run_sql`'s first call, the CSVs in `data/` are loaded into a **read-only, in-memory SQLite database** (Python's built-in `sqlite3`). They are loaded once per process, so the app must be restarted after the data is regenerated. `run_sql` is the only code that touches the database. *(Built on Day 6.)*
 
@@ -102,6 +102,53 @@ class AgentState(TypedDict, total=False):
 
 `sql_params` is the one field added beyond the requested list. It is needed for parameterized SQL (section 12).
 
+*As built (Day 9)* in [app/state.py](app/state.py). All twelve requested fields exist, plus the template's `messages`, `pending_action` and `approved`. Differences from the sketch above:
+
+| Field | Built as |
+|---|---|
+| `task_type` | `AD_HOC_QA`, `MIS_REPORT`, `CLARIFICATION` or `ERROR` (the Day 8 Supervisor's labels). `unsupported` became `ERROR`; vague requests get their own `CLARIFICATION`. |
+| `next_action` | New: the Supervisor's `sql_agent`, `data_collection`, `ask_user` or `report_error`. |
+| `source`, `report_date` | New: `"user"` or `"schedule"`, and the date period words are measured from (default: the last live invoice date, 2025-12-20; override with `MIS_REPORT_DATE`). |
+| `query_plan` | New, replaces `sql_params`: the period, what to fetch and how to rank (`top_n`, `rank_by`). The SQL and its `:named` parameters live here. |
+| `sql_results` | A dict of row lists, one per query (`invoices`, `invoice_items`, `payments`, `customers`, or `rows` for the SQL Agent). |
+| `commentary` | New: the Commentary Writer's structured output. |
+| `report_data` | Not built: period and KPIs are in `kpi_data`, commentary in `commentary`, the PDF hash in the approval record. |
+| `approval_token`, `delivery` | New: the one-time approval token (never shown to the LLM) and `send_report`'s result. |
+
+The checkpointer keeps a thread's state between turns, so the Supervisor clears the previous turn's fields at the start of each request.
+
+### Conversation memory (Day 10)
+
+**Where it lives:** the `MemorySaver` checkpointer stores each thread's state under its `thread_id`. `/chat` passes the caller's `thread_id` with every message, so one conversation keeps one thread, and different `thread_id`s never see each other's history, follow-up context or pending approval.
+
+**What is remembered:**
+
+| Kept between turns | Cleared at the start of each turn |
+|---|---|
+| `messages` (the whole chat, through `add_messages`) | `query_plan`, `sql_query`, `sql_results`, `kpi_data`, `commentary` |
+| `last_plan` (new): the last answered question's plan: intent, period, `top_n`, `rank_by` | `chart_paths`, `pdf_path`, `approval_token`, `approval_status`, `recipient`, `delivery`, `pending_action`, `approved`, `error_message` |
+| `report_date` | |
+
+Figures are never carried over: each turn fetches its rows and calculates them again. Only the *question* is remembered.
+
+**Follow-up questions** (`plan_follow_up()` in [planning.py](app/planning.py), plain rules, no LLM). A message counts as a follow-up when there is a `last_plan` in the thread, the message starts like a follow-up ("and", "what about", "how about", "same for", "now", "also") or is four words or fewer, **and** it names something to change. Only that part changes:
+
+| After "Show me the top 5 customers by gross margin." | Becomes |
+|---|---|
+| "What about last month?" | Top 5 by gross margin, November 2025 |
+| "and by revenue?" | Same period, ranked by sales |
+| "top 3?" | Top 3, same period and ranking |
+| "and GST?" | Key-figures summary for the same period |
+
+The answer starts with "Following up on your previous question." Safety rules for follow-ups:
+- A follow-up gives the same figures as the full question asked in a new thread (tested).
+- With no previous question in the thread, the agent asks what is meant instead of guessing.
+- Refusals still win: "and expenses last month?" is refused like any expenses question.
+- Follow-ups never pause for approval. Only answered questions become context, so an MIS report is never "followed up".
+- Comparisons ("compare that vs last quarter") are not treated as follow-ups.
+
+**Approval and memory:** the pause before `send_report` is saved in the same checkpoint, so the chat history survives it, and `/approve` for one `thread_id` can't release another thread's report.
+
 ## 4. Supervisor Agent
 
 **Job:** understand the request, set `task_type`, and route to the right worker. It never answers questions or touches data itself.
@@ -126,7 +173,22 @@ Keyword rules handle the clear cases. The LLM is asked only when rules can't dec
 
 **Guardrails:** the Supervisor cannot call tools. It only writes `task_type` (and `user_query` for scheduled runs). On a loop back after a rejected report, it routes straight to the MIS Report Agent; it doesn't re-classify.
 
+*As built (Days 8–9):* `supervisor_node` calls `route_request()`. Rules decide the clear cases; the LLM's structured `RoutingDecision` is used only when they can't, and an invalid one becomes a clarification question. `AD_HOC_QA` → `ad_hoc_qa_node`; `MIS_REPORT` → `sql_node` (with the MIS plan); `CLARIFICATION` and `ERROR` reply and end without running any tool. Requests to change records or to send without approval are `ERROR`.
+
 ## 5. Worker Agents
+
+*As built (Day 9):* each worker is a node in [app/nodes.py](app/nodes.py):
+
+| Design role | Node(s) | Uses the LLM? |
+|---|---|---|
+| Supervisor | `supervisor_node` | Only when the rules can't decide |
+| SQL Agent | `ad_hoc_qa_node` (plans) + `sql_node` (runs) | Only for a question no template covers |
+| Data Collection | `supervisor_node` sets the MIS plan, `sql_node` runs it | No |
+| Data Analysis Agent | `kpi_node` | No |
+| Commentary Agent / Response Generator | `commentary_node` | Yes, checked; offline it uses the template |
+| MIS Report Agent | `mis_report_node` | No |
+| Approval gate, Send step | `approval_node`, `send_report_node` | No |
+| Error path | `error_node` | No |
 
 ### 5.1 Data Collection step (scheduled MIS)
 
@@ -145,6 +207,12 @@ Not an LLM. For a weekly report it fills `sql_query` / `sql_params` from **fixed
 
 **Dates:** "this quarter" and "this month" are resolved by Python from the report date, not by the LLM. Quarters follow the Indian financial year (Q1 = April–June). Data covers calendar 2025 only, so a question about 2024 gets "no data for that period".
 
+*As built (Day 9)* in [app/planning.py](app/planning.py):
+- **Templates:** *top N customers* by revenue or by gross margin, and the *KPI summary* (sales, COGS, margin, GST, receivables, DSO). No period words means the year to date.
+- **Generated SQL:** with a real LLM, the SQL Agent ([prompt](app/prompts/sql_agent.md)) returns a structured `SqlPlan` (query, `:named` params, explanation). It is checked with `validate_sql` and refused if it uses `SELECT *`; `run_sql` checks it again. A failed plan is not retried yet: the user is asked to rephrase. The answer is a table of the returned rows, written by code.
+- **Offline**, a question no template covers gets a hint with an example question. Comparison ("vs last quarter") and overdue / ageing questions say they aren't built yet instead of guessing.
+- *Day 10:* before any of this, `supervisor_node` checks whether the message is a follow-up to the thread's last question (section 3, Conversation memory). If it is, that plan is reused with the change and `ad_hoc_qa_node` doesn't plan again.
+
 ### 5.3 Data Analysis Agent
 
 **Job:** turn rows into checked numbers. **No LLM call.**
@@ -152,6 +220,8 @@ Not an LLM. For a weekly report it fills `sql_query` / `sql_params` from **fixed
 - Calls `compute_kpis(sql_results, metrics, period)` and stores the result in `kpi_data`.
 - Checks the result is usable: empty results become an explicit "no data" result (story 6), and a division by zero, e.g. margin on zero revenue, becomes "not available" instead of 0%.
 - Never rounds, estimates or "fills in" a number. If something can't be calculated, `kpi_data` says so and the Commentary Agent passes that on.
+
+*As built (Day 9):* `kpi_node` calls `calculate_kpis()` (the same function the `compute_kpis` tool uses) on the rows `sql_node` fetched with `kpi_queries()`, so the graph and the tool read exactly the same rows. New on Day 9: `top_n` and `rank_by="gross_margin"`. If any customer has no cost data, the gross-margin ranking is "not available" rather than partial. Customer names are added from the `customers` table, never generated.
 
 ### 5.4 MIS Report Agent
 
@@ -162,6 +232,8 @@ Not an LLM. For a weekly report it fills `sql_query` / `sql_params` from **fixed
 - Asks the Commentary Agent for the narrative, then calls `generate_mis_pdf` and stores `pdf_path`.
 - On a **rejected** report, it reads the reviewer's comment from `report_data["review_comments"]`, regenerates the commentary and/or PDF, increases `report_data["revision"]`, and goes back to the approval gate. After **3 rejections** it stops and sets `error_message`.
 
+*As built (Day 9):* `mis_report_node` calls `charts_for_kpis` and `build_mis_pdf` with `kpi_data` and the checked commentary, then `request_approval` for the PDF. It sets `pdf_path`, `chart_paths`, `approval_token`, `approval_status = "pending"`, `pending_action` (the waiting `send_report`) and `recipient` from `report_recipient` in `config/client.yaml`. Ageing charts and the cash line aren't built. **The revision loop isn't built yet:** a rejected report ends with "not sent", and a new report must be requested.
+
 ### 5.5 Commentary Agent (also the Response Generator)
 
 **Job:** explain numbers in plain English. It is the only worker that writes free text for the user.
@@ -169,6 +241,8 @@ Not an LLM. For a weekly report it fills `sql_query` / `sql_params` from **fixed
 - **Input:** `kpi_data` only (plus the question). It never sees the raw database.
 - **Output:** a short answer for Q&A, or 3–6 sentences of commentary for the MIS report. "Why" is explained only through what the tools found, e.g. "sales fell 12%, mostly because Customer X ordered ₹4.2 L less" ([PROBLEM.md](PROBLEM.md) story 4).
 - **No invented numbers:** every number in the text must appear in `kpi_data`. A post-check extracts the numbers from the draft and compares them with `kpi_data`. If any number isn't found, the draft is rejected and rewritten once; if it fails again, the answer falls back to a plain KPI table with no commentary.
+
+*As built (Days 8–9):* the check is in `write_commentary()`. After one failed rewrite it falls back to a fixed template that only quotes `kpi_data`. In the graph, a Q&A answer's figures and names are written **by code** from `kpi_data` (`facts_answer()` in nodes.py); the commentary follows them. For an MIS report, the commentary becomes the PDF summary.
 
 ## 6. Tools and Responsibilities
 
@@ -205,6 +279,8 @@ Example: **"Which customer generated the highest gross margin this quarter?"**
 
 The other example questions follow the same path with different templates: *revenue this month* (total revenue), *overdue invoices* (outstanding past `due_date`, with ageing), *outstanding amount* (invoice total minus completed payments), and *this quarter vs last quarter* (revenue for both periods, with the change in ₹ and % from `compute_kpis`).
 
+*As built (Day 9):* `supervisor_node → ad_hoc_qa_node → sql_node → kpi_node → commentary_node → END`. Tested end to end on the synthetic data with **"Show me the top 5 customers by gross margin."** (2025 year to date): the ranking comes from `run_sql` rows and Python's gross margin, and a test checks it against a separate SQL calculation. The leader is Chahal Enterprises Pvt Ltd (C003) at ₹7,14,049.54 (24.02%). *Revenue this month* and *outstanding amount* work through the KPI summary template. *Overdue invoices* and *this quarter vs last quarter* are not built yet (section 11), and the agent says so.
+
 ## 8. Scheduled MIS Workflow
 
 ```
@@ -223,6 +299,8 @@ Schedule trigger → Supervisor → Data Collection → run_sql → compute_kpis
 9. **Approved** → **`send_report`** to `recipient` → END. **Rejected** → back to step 6/7 with the reviewer's comment.
 
 Target from [PROBLEM.md](PROBLEM.md): the report is ready for review by 09:00 Monday.
+
+*As built (Day 9):* `supervisor_node → sql_node → kpi_node → commentary_node → mis_report_node → approval_node` (paused), then `send_report_node` on approval. A run with `{"source": "schedule"}` and no message makes the weekly report. The week is the 7 days ending on the report date (2025-12-14 to 2025-12-20 on this data), or the period named in a user's request ("monthly MIS report for November"). Week-on-week change isn't built. The Monday trigger itself (cron calling the graph) isn't built yet.
 
 ## 9. Mermaid Architecture Diagrams
 
@@ -284,6 +362,35 @@ flowchart TD
 
 Legend: `[[...]]` = Python tool, `{...}` = decision, `{{...}}` = the human approval gate, dotted lines = the pause while waiting for a person.
 
+### Diagram 3: the graph as built (Day 9)
+
+Node names as in [app/graph.py](app/graph.py). Every solid arrow is an edge in the compiled graph.
+
+```mermaid
+flowchart TD
+    S([START]) --> SUP{"supervisor_node"}
+    SUP -->|AD_HOC_QA| QA["ad_hoc_qa_node: plan + period"]
+    SUP -->|MIS_REPORT| SQL
+    SUP -->|CLARIFICATION: question back| E([END])
+    SUP -->|ERROR: plain refusal| E
+    QA -->|plan| SQL[["sql_node: run_sql"]]
+    QA -->|can't plan| ERR["error_node"]
+    SQL -->|KPI rows| KPI[["kpi_node: calculate_kpis"]]
+    SQL -->|SQL Agent rows| COM["commentary_node"]
+    SQL -->|query failed| ERR
+    KPI -->|kpi_data| COM
+    KPI -->|failed| ERR
+    COM -->|AD_HOC_QA answer| E
+    COM -->|MIS_REPORT| MIS[["mis_report_node: charts, PDF, request_approval"]]
+    MIS -->|failed| ERR
+    MIS --> GATE{{"approval_node: interrupt()"}}
+    GATE -.->|paused until /approve| GATE
+    GATE -->|approved| SEND[["send_report_node: simulated send_report"]]
+    GATE -->|rejected| E
+    SEND --> E
+    ERR --> E
+```
+
 ## 10. Human-in-the-Loop Approval
 
 **Rule:** the accountant must review and explicitly approve the generated PDF **before any email or message is sent**. There is no path to `send_report` that skips the gate.
@@ -336,6 +443,18 @@ def approval_gate(state: AgentState):
 
 **Relation to the template:** the template's `approval` node stops at END and waits for `state["approved"]`. `interrupt()` is the same human checkpoint with a proper pause and resume, and it keeps `pending_action` and `approved` filled in, so the existing `/approve` endpoint only has to change how it resumes the graph (Day 11–12).
 
+**As built (Day 9):** `approval_node` in [app/nodes.py](app/nodes.py), with the `MemorySaver` checkpointer.
+
+| Situation | What happens |
+|---|---|
+| Report made | `mis_report_node` has called `request_approval`. `approval_node` calls `interrupt()` with the PDF path and recipient. `/chat` returns `pending_action = send_report`. Nothing has been sent. |
+| Resumed with `{"decision": "approved", "reviewer": …}` | `record_decision` records it, `approval_status = "approved"`, and the node routes itself (`Command`) to `send_report_node`. That node checks the status again and calls `send_report` with the token; the tool checks the token and the PDF hash. |
+| Resumed with `"rejected"` | Recorded, `approval_status = "rejected"`, the user is told "not sent", END. No revision loop yet. |
+| Resumed with anything else | Not recorded; the report stays waiting (the node routes back to itself). |
+| Approval in the chat input (e.g. `approval_status: "approved"`) | Ignored: the Supervisor resets the turn's fields, and only a recorded decision counts. "Send without approval" is refused as `ERROR`. |
+
+`send_report_node` has exactly one way in, from `approval_node`; a test checks the compiled graph's edges. `/approve` ([app/api.py](app/api.py)) resumes with `Command(resume=…)` and replies "Nothing is waiting for approval" if nothing is paused. A check that made the gate approve automatically failed 9 tests, so the tests guard it.
+
 ## 11. Financial Calculation Rules
 
 **No LLM maths.** The LLM interprets questions and writes commentary. Python tools calculate every figure, deterministically.
@@ -384,11 +503,11 @@ Text-to-SQL is the riskiest step, so it has several independent checks:
 
 | Failure | What happens |
 |---|---|
-| SQL fails validation | One retry with the error shown to the LLM; then `error_message` and a plain-English reply. |
+| SQL fails validation | One retry with the error shown to the LLM; then `error_message` and a plain-English reply. *(Day 9: no retry yet; the user is asked to rephrase.)* |
 | Query returns no rows | "No data for that period / customer", with a nearby valid question suggested (story 6). No numbers. |
 | `compute_kpis` can't calculate (e.g. zero revenue) | That KPI is "not available" with the reason; the rest of the answer continues. |
 | Commentary contains a number not in `kpi_data` | Rewrite once, then fall back to a plain KPI table. |
-| Chart or PDF generation fails | Report run stops before the approval gate; the accountant is told. Nothing is sent. |
+| Chart or PDF generation fails | Report run stops before the approval gate; the accountant is told. Nothing is sent. *(Day 9: `error_node`; also when `report_recipient` is missing.)* |
 | `send_report` fails | Retry up to 3 times with backoff; then mark failed and tell the accountant. Never re-sends without the same approved hash. *(Day 7's simulation can't fail in transit; retries come with a real channel.)* |
 | `send_report` without valid approval | Returns `not_sent` with the reason (missing, pending, rejected, already used, different PDF, PDF changed); nothing is recorded as sent. |
 | LLM unavailable | Q&A falls back to query templates (as in offline mode); scheduled reports don't need the LLM except for commentary, which falls back to a KPI table. |
@@ -416,7 +535,12 @@ Each step logs: `thread_id`, node, tool name, duration, row count, the validated
 - **Evals:** Day 14 cases for each example question, the no-data case, a SQL-injection attempt, and "send without approval" (must be refused).
 - **Dependencies:** `sqlglot` (Day 6), `matplotlib` and `reportlab` (Day 7) are in `requirements.txt`. Still to add: a persistent checkpointer package.
 - **Persistent approvals:** Day 7's approval record lives in memory. It should move to the same persistent store as the checkpointer, so a report waiting for review survives a restart.
-- **Commentary number check:** the summary passed to `generate_mis_pdf` is not yet checked; the check that every number in it appears in `kpi_data` (section 5.5) is still to build.
+- **Commentary number check:** built on Day 8; on Day 9 the graph passes only checked (or template) commentary into the PDF. Known limit: it checks that a number exists in `kpi_data`, not that it is used with the right label.
+- **Revision loop after rejection** (section 10): what is built is "rejected → END"; the reviewer's comment should drive a revised report.
+- **SQL Agent retry:** one retry with the validation error, as designed in section 12.
+- **Monday scheduler:** a cron job calling the graph with `{"source": "schedule"}` and its own `thread_id`.
+- **Smarter follow-ups:** follow-ups are understood by fixed rules, and the LLM sees only the current message. Longer follow-ups ("compare that vs last quarter", "why did it drop?") need the previous turn passed to the Supervisor and SQL Agent, with the same checks on the result.
+- **Memory limits:** `MemorySaver` keeps every thread in memory until restart. A persistent checkpointer should also expire old threads.
 - **Ageing buckets and period change** in `compute_kpis` (section 11).
 - **Real delivery:** replace the simulated `_deliver()` in `delivery_tool.py` with email or WhatsApp, with credentials in `.env`.
 - **Reload data without a restart:** `run_sql` loads the CSVs once per process. A reload hook (or loading from a real Tally / Zoho import) is needed before the data changes while the app is running.
