@@ -16,6 +16,8 @@ compute_kpis' job (Day 7), so there is one definition of every financial number.
 import csv
 import json
 import logging
+import math
+import re
 import sqlite3
 import threading
 import time
@@ -103,6 +105,39 @@ def validate_sql(query: str) -> None:
             raise UnsafeQueryError(f"The function {func.name}() is not allowed.")
 
 
+PARAM_NAME = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,63}$")
+MAX_PARAMS = 20
+MAX_PARAM_LENGTH = 1000
+
+
+def validate_params(params: Any) -> dict[str, Any]:
+    """Day 11: check query parameters before they are bound. Values are bound by sqlite3, never pasted
+    into the SQL, but they must still be plain values: a name, a date, an amount. Returns the dict."""
+    if params is None:
+        return {}
+    if not isinstance(params, dict):
+        raise UnsafeQueryError("Parameters must be given as names and values, e.g. {\"cid\": \"C001\"}.")
+    if len(params) > MAX_PARAMS:
+        raise UnsafeQueryError(f"At most {MAX_PARAMS} parameters are allowed.")
+    for name, value in params.items():
+        if not isinstance(name, str) or not PARAM_NAME.match(name):
+            raise UnsafeQueryError("Parameter names must be letters, digits or _ (and not start with a digit).")
+        if value is None or isinstance(value, (bool, int)):
+            continue
+        if isinstance(value, float):
+            if not math.isfinite(value):
+                raise UnsafeQueryError(f"Parameter '{name}' must be a finite number.")
+            continue
+        if isinstance(value, str):
+            if len(value) > MAX_PARAM_LENGTH:
+                raise UnsafeQueryError(f"Parameter '{name}' is too long (at most {MAX_PARAM_LENGTH} characters).")
+            if "\x00" in value:
+                raise UnsafeQueryError(f"Parameter '{name}' contains an invalid character.")
+            continue
+        raise UnsafeQueryError(f"Parameter '{name}' must be text, a number, true/false or empty.")
+    return params
+
+
 # ---------------------------------------------------------------- the read-only database
 
 def _authorizer(action: int, arg1, arg2, _db, _trigger) -> int:
@@ -158,6 +193,7 @@ def execute_sql(query: str, params: dict[str, Any] | None = None,
     """
     try:
         validate_sql(query)
+        params = validate_params(params)
     except UnsafeQueryError as e:
         log.warning("run_sql refused a query: %s", e)
         return {"error": str(e)}

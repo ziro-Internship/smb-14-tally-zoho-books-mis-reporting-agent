@@ -1,28 +1,32 @@
-"""The agent graph (Day 9): a supervisor that routes each request down one fixed path.
+"""The agent graph (Days 9-11): a supervisor that routes each request down one fixed path.
 
     START -> supervisor_node --AD_HOC_QA-----> ad_hoc_qa_node -> sql_node -> kpi_node -> commentary_node -> END
                              --MIS_REPORT----> sql_node -> kpi_node -> commentary_node -> mis_report_node
-                                                -> approval_node (PAUSES: interrupt) --approved--> send_report_node -> END
-                                                                                     --rejected--> END
+                                                -> approval_node -> PAUSE (interrupt_before send_report_node)
+                                                   --approved--> send_report_node -> END
+                                                   --rejected--> END (send_report_node never runs)
                              --CLARIFICATION-> END (asks the user a question)
                              --ERROR---------> END (explains what it can't do)
     Any node that fails sets error_message and goes to error_node -> END.
 
 The nodes themselves are in app/nodes.py. This file holds only the routing and the wiring.
-send_report_node has exactly one way in: approval_node, after a person resumes the graph with
-{"decision": "approved"} (see resume_approval). The MemorySaver checkpointer makes the pause possible.
+send_report_node has exactly one way in: approval_node. The graph is compiled with
+interrupt_before=["send_report_node"], so every run stops there. Only resume_approval (a person's
+channel: the CLI or /approve) records a decision and continues the same thread_id. Resuming
+without an "approved" decision sends nothing. The MemorySaver checkpointer makes the pause possible.
 """
 from functools import partial
+from typing import Any
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Command
 
 from app.llm import get_llm
 from app.nodes import (ad_hoc_qa_node, approval_node, commentary_node, error_node, kpi_node, mis_report_node,
                        send_report_node, sql_node, supervisor_node)
 from app.state import AgentState
+from app.tools.delivery_tool import record_decision
 
 
 # ---------------------------------------------------------------- routing (conditional edges)
@@ -61,8 +65,13 @@ def after_mis_report(state: AgentState) -> str:
     return "error_node" if state.get("error_message") else "approval_node"
 
 
-# approval_node routes itself with Command: "send_report_node" (approved), "__end__" (rejected),
-# or back to "approval_node" (unclear answer: keep waiting). It is the only way into send_report_node.
+def after_approval(state: AgentState) -> str:
+    """The only way into send_report_node. The graph pauses before it runs (interrupt_before)."""
+    return "error_node" if state.get("error_message") else "send_report_node"
+
+
+# send_report_node routes itself with Command: "__end__" after sending or refusing. Resumed without a
+# decision, it pauses itself with interrupt() and stays waiting; it never loops back on its own.
 
 
 # ---------------------------------------------------------------- wiring
@@ -87,19 +96,54 @@ def build_graph(llm=None, checkpointer=None):
     g.add_conditional_edges("kpi_node", after_kpi, ["commentary_node", "error_node"])
     g.add_conditional_edges("commentary_node", after_commentary, ["mis_report_node", END])
     g.add_conditional_edges("mis_report_node", after_mis_report, ["approval_node", "error_node"])
-    g.add_edge("send_report_node", END)
+    g.add_conditional_edges("approval_node", after_approval, ["send_report_node", "error_node"])
     g.add_edge("error_node", END)
-    return g.compile(checkpointer=checkpointer or MemorySaver())
+    # Day 11 human-in-the-loop: every run stops before send_report_node, whatever the state says.
+    return g.compile(checkpointer=checkpointer or MemorySaver(), interrupt_before=["send_report_node"])
+
+
+# ---------------------------------------------------------------- the human side of the pause
+
+def is_waiting_for_approval(graph, config: dict) -> bool:
+    """True while this thread is paused before send_report_node."""
+    return "send_report_node" in graph.get_state(config).next
+
+
+def pending_review(graph, config: dict) -> dict[str, Any] | None:
+    """What the accountant reviews before deciding: the PDF, recipient, KPIs exactly as compute_kpis
+    returned them, charts and commentary. None if nothing is waiting in this thread."""
+    if not is_waiting_for_approval(graph, config):
+        return None
+    values = graph.get_state(config).values
+    kpis = values.get("kpi_data") or {}
+    keys = ("period", "invoice_count", "revenue", "cogs", "gross_margin", "gross_margin_pct", "gst",
+            "receivables", "dso_days", "top_customers", "not_available")
+    return {"pdf_path": values.get("pdf_path"), "recipient": values.get("recipient"),
+            "chart_paths": values.get("chart_paths") or [], "approval_status": values.get("approval_status"),
+            "kpis": {k: kpis.get(k) for k in keys}, "commentary": values.get("commentary")}
 
 
 def resume_approval(graph, config: dict, approve: bool, reviewer: str = "accountant", comment: str = ""):
-    """Give the paused graph the accountant's decision. Used by the API and the CLI."""
-    decision = {"decision": "approved" if approve else "rejected", "reviewer": reviewer, "comment": comment}
-    return graph.invoke(Command(resume=decision), config)
+    """A person's decision on the paused report, for the same thread_id. Used by /approve and the CLI.
 
-
-def is_waiting_for_approval(graph, config: dict) -> bool:
-    return any(task.interrupts for task in graph.get_state(config).tasks)
+    The decision is recorded in the approval record FIRST (record_decision checks the token, the
+    reviewer, and that it wasn't decided already); only then does the graph move. Approved:
+    send_report_node runs and checks again. Rejected: the run ends and send_report_node never runs.
+    """
+    if not isinstance(approve, bool):
+        raise ValueError("approve must be True or False.")
+    if not is_waiting_for_approval(graph, config):
+        return graph.get_state(config).values
+    token = graph.get_state(config).values.get("approval_token")
+    decision = "approved" if approve else "rejected"
+    record_decision(token, decision, reviewer, comment)
+    if approve:
+        graph.update_state(config, {"approval_status": "approved", "approved": True})
+        return graph.invoke(None, config)
+    graph.update_state(config, {"approval_status": "rejected", "approved": False, "pending_action": None,
+                                "messages": [AIMessage(content="The accountant rejected the report. It was not sent.")]},
+                       as_node="send_report_node")
+    return graph.get_state(config).values
 
 
 if __name__ == "__main__":

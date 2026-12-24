@@ -23,7 +23,7 @@ from app.planning import PlanError, default_report_date, plan_follow_up, plan_mi
 from app.schemas import Commentary, TaskType
 from app.state import AgentState
 from app.tools.chart_tool import charts_for_kpis
-from app.tools.delivery_tool import record_decision, request_approval, send_report
+from app.tools.delivery_tool import approval_status, request_approval, send_report
 from app.tools.kpi_tool import KPIInputError, calculate_kpis, kpi_queries, to_json
 from app.tools.report_tool import ReportInputError, build_mis_pdf, format_inr
 from app.tools.sql_tool import MAX_ROWS, run_sql
@@ -231,42 +231,44 @@ def mis_report_node(state: AgentState):
     args = {"period_start": period["start"], "period_end": period["end"]}
     messages = _tool_messages("make_chart", args, json.dumps(charts))
     messages += _tool_messages("generate_mis_pdf", args, json.dumps({"pdf_path": pdf["pdf_path"]}))
+    review = facts_answer({**state["query_plan"], "intent": "kpi_summary"}, kpis)  # figures by code, for review
     messages.append(AIMessage(content=(
         f"The MIS report for {period['label']} is ready: {pdf['pdf_path']}\n"
-        f"It needs the accountant's approval before it is sent to {recipient}. Nothing has been sent.")))
+        f"It needs the accountant's approval before it is sent to {recipient}. Nothing has been sent.\n\n"
+        f"{review}")))
     return {"chart_paths": charts["paths"], "pdf_path": pdf["pdf_path"], "approval_token": approval["token"],
             "approval_status": "pending", "recipient": recipient, "messages": messages,
             "pending_action": {"name": "send_report", "args": {"pdf_path": pdf["pdf_path"], "recipient": recipient}}}
 
 
-def approval_node(state: AgentState) -> Command[Literal["send_report_node", "approval_node", "__end__"]]:
-    """Pause until a person decides. Resume with Command(resume={"decision": "approved"|"rejected",
-    "reviewer": "...", "comment": "..."}). Anything else leaves the report waiting."""
+def approval_node(state: AgentState):
+    """Prepare the report for the accountant's review. The graph is compiled with
+    interrupt_before=["send_report_node"], so it PAUSES right after this node, with the PDF, KPIs,
+    commentary and recipient saved in the checkpoint. Nothing here approves anything: the decision is
+    recorded by a person's channel (resume_approval in graph.py, /approve in the API)."""
     if state.get("approval_status") != "pending" or not state.get("approval_token"):
-        return Command(goto="__end__", update={"messages": [AIMessage(content="There is no report waiting for approval.")]})
-    answer = interrupt({"action": "send_report", "pdf_path": state["pdf_path"], "recipient": state["recipient"],
-                        "question": "Approve sending this MIS report? Reply approved or rejected."})
-    answer = answer if isinstance(answer, dict) else {"decision": answer}
-    decision = str(answer.get("decision") or "").strip().lower()
-    try:
-        record_decision(state["approval_token"], decision, str(answer.get("reviewer") or "accountant"),
-                        str(answer.get("comment") or ""))
-    except (ValueError, KeyError) as e:
-        return Command(goto="approval_node", update={"messages": [AIMessage(
-            content=f"Not recorded ({str(e).strip(chr(39))}). The report is still waiting for approval.")]})
-    if decision == "approved":
-        return Command(goto="send_report_node",
-                       update={"approval_status": "approved", "approved": True, "pending_action": None})
-    return Command(goto="__end__", update={"approval_status": "rejected", "approved": False, "pending_action": None,
-                                           "messages": [AIMessage(content="The accountant rejected the report. "
-                                                                          "It was not sent.")]})
+        return {"error_message": "There is no report waiting for approval."}
+    return {"pending_action": {"name": "send_report",
+                               "args": {"pdf_path": state["pdf_path"], "recipient": state["recipient"]}}}
 
 
-def send_report_node(state: AgentState):
-    if state.get("approval_status") != "approved":  # second lock; deliver_report checks the token too
-        return {"messages": [AIMessage(content="The report is not approved, so it was not sent.")]}
+def send_report_node(state: AgentState) -> Command[Literal["send_report_node", "__end__"]]:
+    """Runs only when the paused graph is resumed. Resuming is NOT approval: it sends only if the
+    state says "approved" AND the approval record for this token says "approved" (and send_report
+    then checks the token and the PDF hash a third time)."""
+    status, token = state.get("approval_status"), state.get("approval_token")
+    if status == "pending":
+        # Resumed without a recorded decision. Pause again right here, so this can never loop or send,
+        # even if the graph were compiled without interrupt_before. Whatever value a resume passes in
+        # is ignored: only resume_approval() records a decision.
+        interrupt({"waiting_for": "approval", "pdf_path": state.get("pdf_path"), "recipient": state.get("recipient"),
+                   "how": "Record the decision with resume_approval() or POST /approve."})
+        return Command(goto="send_report_node")  # still no decision: back to waiting
+    if status != "approved" or not token or approval_status(token) != "approved":
+        return Command(goto="__end__", update={"pending_action": None, "approved": False, "messages": [AIMessage(
+            content="The report is not approved, so it was not sent.")]})
     raw = send_report.invoke({"pdf_path": state["pdf_path"], "recipient": state["recipient"],
-                              "approval_token": state["approval_token"]})
+                              "approval_token": token})
     delivery = json.loads(raw)
     if delivery["status"] == "simulated_sent":
         text = (f"Report sent to {delivery['recipient']} (simulated; no real email or message was sent). "
@@ -275,7 +277,8 @@ def send_report_node(state: AgentState):
         text = f"The report was not sent: {delivery['reason']}"
     # The token is left out of the recorded arguments: it is never shown to the LLM.
     messages = _tool_messages("send_report", {"pdf_path": state["pdf_path"], "recipient": state["recipient"]}, raw)
-    return {"delivery": delivery, "approval_token": None, "messages": [*messages, AIMessage(content=text)]}
+    return Command(goto="__end__", update={"delivery": delivery, "approval_token": None, "pending_action": None,
+                                           "messages": [*messages, AIMessage(content=text)]})
 
 
 def error_node(state: AgentState):

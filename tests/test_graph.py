@@ -100,7 +100,8 @@ def test_graph_compiles_with_all_nodes(graph):
 
 def test_send_report_node_is_reachable_only_from_approval_node(graph):
     sources = {e.source for e in graph.get_graph().edges if e.target == "send_report_node"}
-    assert sources == {"approval_node"}
+    # Day 11: besides approval_node, only itself (it waits in place when resumed without a decision).
+    assert sources - {"send_report_node"} == {"approval_node"}
 
 
 def test_supervisor_is_the_entry_point(graph):
@@ -336,7 +337,7 @@ def test_mis_report_pauses_for_approval_before_delivery(graph, out):
     assert "send_report" not in tools_called(result)
     assert "Nothing has been sent" in reply(result)
     state = graph.get_state(config("mis"))
-    assert state.next == ("approval_node",) and is_waiting_for_approval(graph, config("mis"))
+    assert state.next == ("send_report_node",) and is_waiting_for_approval(graph, config("mis"))  # interrupt_before
     assert deliveries(out) == []  # paused: nothing was delivered
 
 
@@ -361,12 +362,10 @@ def test_rejected_report_is_never_sent(graph, out):
     assert deliveries(out) == [] and "send_report" not in tools_called(result)
 
 
-def test_unclear_decision_keeps_the_report_waiting(graph, out):
-    from langgraph.types import Command
-
+def test_resuming_without_a_decision_sends_nothing(graph, out):
     ask(graph, "maybe", "Prepare the weekly MIS report")
-    result = graph.invoke(Command(resume={"decision": "maybe"}), config("maybe"))
-    assert "still waiting" in reply(result)
+    result = graph.invoke(None, config("maybe"))  # resume, but nobody decided
+    assert result["approval_status"] == "pending" and result.get("delivery") is None
     assert is_waiting_for_approval(graph, config("maybe")) and deliveries(out) == []
     result = resume_approval(graph, config("maybe"), True)
     assert result["delivery"]["status"] == "simulated_sent"

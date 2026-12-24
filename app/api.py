@@ -1,10 +1,10 @@
 """HTTP API for your agent (Day 12). Run: uvicorn app.api:app --reload"""
 from dotenv import load_dotenv
-from fastapi import FastAPI
+from fastapi import FastAPI, Path
 from langchain_core.messages import HumanMessage
 from pydantic import BaseModel, Field
 
-from app.graph import build_graph, is_waiting_for_approval, resume_approval
+from app.graph import build_graph, is_waiting_for_approval, pending_review, resume_approval
 
 load_dotenv()
 app = FastAPI(title="Agent API")
@@ -32,6 +32,14 @@ def health():
 def chat(body: ChatIn):
     out = graph.invoke({"messages": [HumanMessage(content=body.message)]}, {"configurable": {"thread_id": body.thread_id}})
     return {"reply": out["messages"][-1].content, "pending_action": out.get("pending_action")}
+
+
+@app.get("/review/{thread_id}")
+def review(thread_id: str = Path(min_length=1, max_length=100)):
+    """Day 11: what the accountant checks before deciding: PDF path, recipient, the KPIs exactly as
+    compute_kpis returned them, charts and commentary. Nothing is sent by looking."""
+    details = pending_review(graph, {"configurable": {"thread_id": thread_id}})
+    return {"waiting": details is not None, "review": details}
 
 
 @app.post("/approve")
