@@ -42,7 +42,17 @@ Each agent gets only the tools it needs, and **no agent can call `send_report`**
 - **MIS report**: the same data steps for the week (or a named period), then charts and the PDF are built and the graph **pauses** until the accountant decides. Approved: a simulated delivery to `report_recipient` in [config/client.yaml](config/client.yaml). Rejected or unclear: nothing is sent. Only the approval step leads to `send_report`, and approval sent in the chat itself is ignored.
 - **Unclear requests** get a question back; **unsupported ones** (expenses, changing records, skipping approval) get a plain refusal. Comparing periods and overdue/ageing questions aren't built yet, and the agent says so instead of guessing.
 
-`/chat` asks, and `/approve` gives the accountant's decision ([app/api.py](app/api.py)). Every tool run is recorded in the chat history. 61 tests in [tests/test_graph.py](tests/test_graph.py), [tests/test_api.py](tests/test_api.py) and [tests/test_tools.py](tests/test_tools.py) cover the routing, the real-data answers and the approval pause, with fake or offline models; the full suite has 236 passing tests and the evals pass 6 of 6.
+`/chat` asks, and `/approve` gives the accountant's decision ([app/api.py](app/api.py)). Every tool run is recorded in the chat history. 61 tests in [tests/test_graph.py](tests/test_graph.py), [tests/test_api.py](tests/test_api.py) and [tests/test_tools.py](tests/test_tools.py) cover the routing, the real-data answers and the approval pause, with fake or offline models; the full suite had 236 passing tests at the end of Day 9.
+
+**Conversation memory (Day 10):** each conversation keeps its own history by `thread_id` (LangGraph `MemorySaver`). After "Show me the top 5 customers by gross margin.", short follow-ups such as "What about last month?", "and by revenue?" or "top 3?" reuse the previous question and change only what they name; the figures are fetched and calculated again, never carried over. Follow-ups are understood by fixed rules, not guessed by the AI, and with no earlier question the agent asks what you mean. 20 tests in [tests/test_memory.py](tests/test_memory.py).
+
+**Human approval and guardrails (Day 11):**
+
+- **Approval before sending:** every MIS report stops just before `send_report_node` (`interrupt_before`). `GET /review/{thread_id}` shows the accountant the PDF, recipient, KPIs, charts and commentary, and `POST /approve` records the decision on the same thread. Resuming is not approval: the report is sent only if the graph state, the one-time approval record and the `send_report` tool all say "approved" for that unchanged PDF. Rejected ends the run without sending; resuming with no decision just pauses again.
+- **No maths by the AI:** the commentary prompt says the KPI values are already verified and must never be calculated, estimated, invented or changed, and that missing values are called "not available". Code checks every draft, and a draft with an unsupported number is replaced by a fixed template before it can reach the answer or the PDF.
+- **Read-only SQL with checked inputs:** `run_sql` allows one read-only `SELECT` on the four tables, checked with SQLGlot, including inside CTEs and subqueries, on a database that refuses writes. Values are bound as `:named` parameters, which are now checked too (plain text or numbers, sensible length, at most 20). Errors are plain messages that don't expose files, keys or internals.
+
+43 tests in [tests/test_guardrails.py](tests/test_guardrails.py) cover the pause, approved, rejected and pending reports, commentary numbers and unsafe SQL. The full suite has 299 passing tests and the evals pass 6 of 6.
 
 ## How it works
 <Short explanation + the graph diagram from DESIGN.md.>
