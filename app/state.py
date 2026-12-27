@@ -34,6 +34,8 @@ class AgentState(TypedDict, total=False):
     query_plan: dict[str, Any] | None        # what to fetch and how to answer: kind, period, top_n, rank_by
     sql_query: str | None                    # the last SQL run (validated SELECT with :named parameters)
     sql_results: dict[str, list[dict[str, Any]]] | None   # rows returned by run_sql, per query name
+    sql_error: str | None                    # Day 13: why the SQL Agent's last query failed (sent back to it)
+    retry_count: int                         # Day 13: corrections asked for this turn (max 2)
     kpi_data: dict[str, Any] | None          # compute_kpis output (money as strings)
     commentary: dict[str, Any] | None        # the Commentary Writer's structured output
 

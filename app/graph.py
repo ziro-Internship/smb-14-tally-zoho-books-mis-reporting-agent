@@ -8,6 +8,8 @@
                              --CLARIFICATION-> END (asks the user a question)
                              --ERROR---------> END (explains what it can't do)
     Any node that fails sets error_message and goes to error_node -> END.
+    Day 13: a query written by the SQL Agent that fails its checks or fails when run goes back to
+    ad_hoc_qa_node (the SQL generator) with the error, at most 2 times, then to error_node.
 
 The nodes themselves are in app/nodes.py. This file holds only the routing and the wiring.
 send_report_node has exactly one way in: approval_node. The graph is compiled with
@@ -40,8 +42,11 @@ def after_supervisor(state: AgentState) -> str:
 
 
 def after_ad_hoc_qa(state: AgentState) -> str:
-    """A question with a plan fetches data; one that can't be planned gets an explanation."""
-    return "error_node" if state.get("error_message") else "sql_node"
+    """A question with a plan fetches data; one that can't be planned gets an explanation. A generated
+    query that failed its checks goes back to the SQL Agent (Day 13; the node stops after 2 retries)."""
+    if state.get("error_message"):
+        return "error_node"
+    return "ad_hoc_qa_node" if state.get("sql_error") else "sql_node"
 
 
 def after_sql(state: AgentState) -> str:
@@ -49,6 +54,8 @@ def after_sql(state: AgentState) -> str:
     answer; rows fetched for KPIs go to kpi_node, where Python does the maths."""
     if state.get("error_message"):
         return "error_node"
+    if state.get("sql_error"):  # Day 13: the SQL Agent's query failed when run: back to it with the error
+        return "ad_hoc_qa_node"
     return "commentary_node" if state["query_plan"]["kind"] == "rows" else "kpi_node"
 
 
@@ -91,8 +98,8 @@ def build_graph(llm=None, checkpointer=None):
 
     g.add_edge(START, "supervisor_node")
     g.add_conditional_edges("supervisor_node", after_supervisor, ["ad_hoc_qa_node", "sql_node", "error_node", END])
-    g.add_conditional_edges("ad_hoc_qa_node", after_ad_hoc_qa, ["sql_node", "error_node"])
-    g.add_conditional_edges("sql_node", after_sql, ["kpi_node", "commentary_node", "error_node"])
+    g.add_conditional_edges("ad_hoc_qa_node", after_ad_hoc_qa, ["sql_node", "ad_hoc_qa_node", "error_node"])
+    g.add_conditional_edges("sql_node", after_sql, ["kpi_node", "commentary_node", "ad_hoc_qa_node", "error_node"])
     g.add_conditional_edges("kpi_node", after_kpi, ["commentary_node", "error_node"])
     g.add_conditional_edges("commentary_node", after_commentary, ["mis_report_node", END])
     g.add_conditional_edges("mis_report_node", after_mis_report, ["approval_node", "error_node"])

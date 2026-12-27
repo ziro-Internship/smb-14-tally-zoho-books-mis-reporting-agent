@@ -19,7 +19,8 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command, interrupt
 
 from app.agents import classify_by_rules, route_request, write_commentary
-from app.planning import PlanError, default_report_date, plan_follow_up, plan_mis_report, plan_question
+from app.planning import (MAX_SQL_RETRIES, PlanError, SqlPlanError, default_report_date, outside_data,
+                          plan_follow_up, plan_mis_report, plan_question, plan_sql_with_llm, resolve_period)
 from app.schemas import Commentary, TaskType
 from app.state import AgentState
 from app.tools.chart_tool import charts_for_kpis
@@ -116,7 +117,7 @@ def supervisor_node(state: AgentState, llm=None):
     fresh = {"user_query": text, "source": source, "query_plan": None, "sql_query": None,
              "sql_results": None, "kpi_data": None, "commentary": None, "chart_paths": [], "pdf_path": None,
              "approval_token": None, "approval_status": "not_required", "recipient": None, "delivery": None,
-             "error_message": None, "pending_action": None, "approved": False}
+             "error_message": None, "pending_action": None, "approved": False, "sql_error": None, "retry_count": 0}
     # Day 10 memory: a short follow-up reuses this thread's last question plan (last_plan is kept
     # between turns by the checkpointer; other threads have their own). Refusals still win.
     follow = plan_follow_up(text, state.get("last_plan"), _report_date(state)) if source == "user" else None
@@ -140,13 +141,34 @@ def supervisor_node(state: AgentState, llm=None):
     return fresh
 
 
+def _sql_failed(state: AgentState, problem: str, sql: str | None) -> dict[str, Any]:
+    """Day 13: a generated query failed. Send it back to the SQL Agent with the problem, at most
+    MAX_SQL_RETRIES times; after that, stop with a plain message (no figures)."""
+    tries = state.get("retry_count") or 0
+    log.warning("SQL Agent attempt %d failed: %s", tries + 1, problem)
+    if tries < MAX_SQL_RETRIES:
+        return {"sql_error": problem, "sql_query": sql, "retry_count": tries + 1, "query_plan": None}
+    return {"sql_error": None, "sql_query": sql,
+            "error_message": f"I couldn't build a safe query for that question after {tries + 1} attempts "
+                             f"(last problem: {problem}). Please rephrase it."}
+
+
 def ad_hoc_qa_node(state: AgentState, llm=None):
-    if state.get("query_plan"):
+    """Plans the question. Also the SQL generator the retry loop returns to (Day 13)."""
+    if state.get("query_plan") and not state.get("sql_error"):
         return {}  # already planned by supervisor_node as a follow-up question
+    question, report_date = state["user_query"], _report_date(state)
     try:
-        return {"query_plan": plan_question(state["user_query"], _report_date(state), llm)}
+        if state.get("sql_error"):  # a retry: show the SQL Agent its previous query and the problem
+            plan = plan_sql_with_llm(question, resolve_period(question, report_date), llm,
+                                     state.get("sql_query"), state["sql_error"])
+        else:
+            plan = plan_question(question, report_date, llm)
+    except SqlPlanError as e:
+        return _sql_failed(state, e.problem, e.sql)
     except PlanError as e:
         return {"error_message": str(e)}
+    return {"query_plan": plan, "sql_error": None}
 
 
 def sql_node(state: AgentState):
@@ -156,14 +178,22 @@ def sql_node(state: AgentState):
         queries = plan["queries"]
     else:
         period = plan["period"]
+        no_data = outside_data(period)  # Day 13: a period outside the books gets "no data", not zeros
+        if no_data:
+            if plan["kind"] == "mis":
+                no_data += " So there is no report to build or approve."
+            return {"error_message": no_data}
         queries = {**kpi_queries(period["start"], period["end"]), "customers": (CUSTOMER_NAMES_SQL, {})}
     results, messages = {}, []
     for name, (sql, params) in queries.items():
         raw = run_sql.invoke({"query": sql, "params": params})
         result = json.loads(raw)
         if "error" in result:
+            recorded = _tool_messages("run_sql", {"query": sql, "params": params}, raw)
+            if plan["kind"] == "rows":  # Day 13: the SQL Agent's own query failed: let it try again
+                return {**_sql_failed(state, result["error"], sql), "messages": recorded}
             return {"error_message": f"The {name} query could not be run: {result['error']}",
-                    "sql_query": sql, "messages": _tool_messages("run_sql", {"query": sql, "params": params}, raw)}
+                    "sql_query": sql, "messages": recorded}
         if result["truncated"] and plan["kind"] != "rows":
             return {"error_message": f"More than {MAX_ROWS} {name} rows; please ask about a shorter period."}
         results[name] = result["rows"]

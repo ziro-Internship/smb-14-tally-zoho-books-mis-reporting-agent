@@ -30,6 +30,18 @@ class PlanError(ValueError):
     """The question can't be turned into a plan. Message is safe to show."""
 
 
+class SqlPlanError(PlanError):
+    """Day 13: the SQL Agent's query was not usable. Carries the problem and the rejected SQL, so the
+    graph can send them back to the SQL Agent for a corrected query (at most MAX_SQL_RETRIES times)."""
+
+    def __init__(self, problem: str, sql: str | None = None):
+        super().__init__(problem)
+        self.problem, self.sql = problem, sql
+
+
+MAX_SQL_RETRIES = 2  # Day 13: one first attempt plus at most two corrections
+
+
 # ---------------------------------------------------------------- dates and periods
 
 def default_report_date() -> date:
@@ -40,6 +52,30 @@ def default_report_date() -> date:
                          "WHERE status NOT IN ('Draft', 'Cancelled')")
     last = (result.get("rows") or [{}])[0].get("last_date")
     return date.fromisoformat(last) if last else date.today()
+
+
+def data_coverage() -> tuple[date, date] | None:
+    """Day 13: first and last live invoice dates in the data, or None if there are no invoices."""
+    result = execute_sql("SELECT MIN(invoice_date) AS first, MAX(invoice_date) AS last FROM invoices "
+                         "WHERE status NOT IN ('Draft', 'Cancelled')")
+    row = (result.get("rows") or [{}])[0]
+    if not row.get("first"):
+        return None
+    return date.fromisoformat(row["first"]), date.fromisoformat(row["last"])
+
+
+def outside_data(period: dict[str, str]) -> str | None:
+    """Day 13: a plain "no data" message when the period lies wholly outside the data, else None.
+    A period inside the data with no sales is a real zero and is answered normally."""
+    coverage = data_coverage()
+    start, end = date.fromisoformat(period["start"]), date.fromisoformat(period["end"])
+    if coverage is None:
+        return "There are no sales invoices in the data yet, so there are no figures to show."
+    first, last = coverage
+    if end < first or start > last:
+        return (f"There is no data for {period['label']}: the books cover {first.isoformat()} to {last.isoformat()}. "
+                f"Try a period inside that range, e.g. \"What was revenue last month?\"")
+    return None
 
 
 def _month(year: int, month: int) -> tuple[date, date]:
@@ -78,14 +114,21 @@ def resolve_period(text: str, report_date: date) -> dict[str, str]:
     if re.search(r"\b(this|current) quarter\b|\bquarterly\b", t):
         start, end = _fy_quarter(rd)
         return out(start, end, f"this quarter ({start.isoformat()} to {end.isoformat()})")
+    # Day 13: a year in the question is used, never silently replaced by the report year.
+    year_match = re.search(r"\b(20\d{2})\b", t)
+    year = int(year_match.group(1)) if year_match else None
     q = re.search(r"\bq([1-4])\b", t)
     if q:
-        fy_start_year = rd.year if rd.month >= 4 else rd.year - 1
+        # "Q1 2024" = Q1 of FY 2024-25 (April-June 2024); without a year, the report date's FY.
+        fy_start_year = year if year else (rd.year if rd.month >= 4 else rd.year - 1)
         start, end = _fy_quarter(date(fy_start_year, 4, 1), int(q.group(1)) - 1)
         return out(start, end, f"Q{q.group(1)} FY {fy_start_year}-{str(fy_start_year + 1)[2:]}")
     for name, number in MONTHS.items():
         if re.search(rf"\b{name}\b", t) and not (name == "may" and re.search(r"\bmay (i|we|you)\b", t)):
-            return out(*_month(rd.year, number), date(rd.year, number, 1).strftime("%B %Y"))
+            y = year or rd.year
+            return out(*_month(y, number), date(y, number, 1).strftime("%B %Y"))
+    if year and year != rd.year:
+        return out(date(year, 1, 1), date(year, 12, 31), f"calendar year {year}")
     if re.search(r"\bmonthly\b", t):  # after month names: "monthly report for November" = November
         return out(*_month(rd.year, rd.month), rd.strftime("%B %Y"))
     return out(date(rd.year, 1, 1), rd, f"{rd.year} year to date (up to {rd.isoformat()})")
@@ -129,19 +172,26 @@ def plan_question(question: str, report_date: date, llm=None) -> dict[str, Any]:
     return plan_sql_with_llm(question, period, llm)
 
 
-def plan_sql_with_llm(question: str, period: dict[str, str], llm) -> dict[str, Any]:
-    """The SQL Agent: the LLM writes one SELECT (structured output), checked before it's accepted."""
+def plan_sql_with_llm(question: str, period: dict[str, str], llm, previous_sql: str | None = None,
+                      previous_error: str | None = None) -> dict[str, Any]:
+    """The SQL Agent: the LLM writes one SELECT (structured output), checked before it's accepted.
+    On a retry it is shown its previous query and what was wrong with it. Raises SqlPlanError."""
+    prompt = f"Question: {question}\nPeriod: {period['start']} to {period['end']}"
+    if previous_error:
+        prompt += (f"\n\nYour previous query did not work.\nPrevious query: {previous_sql or '(none)'}\n"
+                   f"Problem: {previous_error}\nWrite a corrected query that follows all the rules.")
+    query = None
     try:
-        plan = llm.with_structured_output(SqlPlan).invoke([
-            SystemMessage(content=load_prompt("sql_agent")),
-            HumanMessage(content=f"Question: {question}\nPeriod: {period['start']} to {period['end']}"),
-        ])
+        plan = llm.with_structured_output(SqlPlan).invoke([SystemMessage(content=load_prompt("sql_agent")),
+                                                           HumanMessage(content=prompt)])
         plan = plan if isinstance(plan, SqlPlan) else SqlPlan.model_validate(plan)
-        validate_sql(plan.query)
-        if any(isinstance(node, exp.Star) for node in parse_one(plan.query, read="sqlite").walk()):
+        query = plan.query
+        validate_sql(query)
+        if any(isinstance(node, exp.Star) for node in parse_one(query, read="sqlite").walk()):
             raise UnsafeQueryError("The SQL Agent must name its columns (no SELECT *).")
     except (ValidationError, UnsafeQueryError, ValueError, TypeError) as e:
-        raise PlanError(f"I couldn't build a safe query for that question ({e}). Please rephrase it.") from None
+        problem = str(e) if isinstance(e, UnsafeQueryError) else "The answer was not a valid query plan."
+        raise SqlPlanError(problem, query) from None
     return {"kind": "rows", "intent": "sql_agent", "period": period, "queries": {"rows": (plan.query, plan.params)},
             "explanation": plan.explanation}
 
