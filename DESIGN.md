@@ -2,7 +2,7 @@
 
 > Design document. Tools are built on Days 6–7, prompts and model on Day 8, the graph on Days 9–11 and the API on Day 12. All data is synthetic ([DATA_CARD.md](DATA_CARD.md)).
 >
-> **Built so far:** all five tools, registered in `TOOLS`: `run_sql` (Day 6, [sql_tool.py](app/tools/sql_tool.py)), and `compute_kpis`, `make_chart`, `generate_mis_pdf` and a **simulated** `send_report` with its approval record (Day 7, [kpi_tool.py](app/tools/kpi_tool.py), [chart_tool.py](app/tools/chart_tool.py), [report_tool.py](app/tools/report_tool.py), [delivery_tool.py](app/tools/delivery_tool.py)). The Supervisor and Commentary Writer agents with structured outputs (Day 8, [agents.py](app/agents.py)). **Day 9: the supervisor graph runs end to end** ([graph.py](app/graph.py) for routing and wiring, [nodes.py](app/nodes.py) for the nodes, [state.py](app/state.py), [planning.py](app/planning.py)), including the `interrupt()` approval gate and `/approve` resuming it. **Day 10: conversation memory** per `thread_id`, with follow-up questions answered from the thread's previous question (section 3). The full suite has 256 passing tests. Where the build differs from this design, the section says so in an *As built (Day 9)* or *(Day 10)* note. Still design: the rejection-revision loop, period comparison, ageing, the Monday scheduler and a persistent checkpointer.
+> **Built so far:** all five tools, registered in `TOOLS`: `run_sql` (Day 6, [sql_tool.py](app/tools/sql_tool.py)), and `compute_kpis`, `make_chart`, `generate_mis_pdf` and a **simulated** `send_report` with its approval record (Day 7, [kpi_tool.py](app/tools/kpi_tool.py), [chart_tool.py](app/tools/chart_tool.py), [report_tool.py](app/tools/report_tool.py), [delivery_tool.py](app/tools/delivery_tool.py)). The Supervisor and Commentary Writer agents with structured outputs (Day 8, [agents.py](app/agents.py)). **Day 9: the supervisor graph runs end to end** ([graph.py](app/graph.py) for routing and wiring, [nodes.py](app/nodes.py) for the nodes, [state.py](app/state.py), [planning.py](app/planning.py)), including the approval gate and `/approve`. **Day 10: conversation memory** per `thread_id`, with follow-up questions answered from the thread's previous question (section 3). **Day 11: human approval with `interrupt_before` and guardrails**: the graph always stops before `send_report_node`, a decision must be recorded before anything is sent, the commentary prompt carries a zero-LLM-maths guardrail, and `run_sql` checks its parameters (sections 5.5, 10 and 12). The full suite has 299 passing tests. Where the build differs from this design, the section says so in an *As built (Day 9)*, *(Day 10)* or *(Day 11)* note. Still design: the rejection-revision loop, period comparison, ageing, the Monday scheduler and a persistent checkpointer.
 
 ## 1. Project Overview
 
@@ -26,7 +26,7 @@ A **supervisor** graph in LangGraph routes each request to a small set of **work
 | Calculation | Data Analysis Agent | **No.** Calls `compute_kpis` only |
 | Reporting | MIS Report Agent | No: builds the report structure, calls `make_chart` and `generate_mis_pdf` |
 | Language | Commentary Agent (also the "Response Generator" for Q&A) | Yes: writes words around numbers it is given |
-| Control | Approval gate (`interrupt()`), Send step | No |
+| Control | Approval gate (`interrupt()`; built on Day 11 as `interrupt_before` on the send step), Send step | No |
 
 **How it fits the existing code (mentor's template):**
 
@@ -242,6 +242,8 @@ Not an LLM. For a weekly report it fills `sql_query` / `sql_params` from **fixed
 - **Output:** a short answer for Q&A, or 3–6 sentences of commentary for the MIS report. "Why" is explained only through what the tools found, e.g. "sales fell 12%, mostly because Customer X ordered ₹4.2 L less" ([PROBLEM.md](PROBLEM.md) story 4).
 - **No invented numbers:** every number in the text must appear in `kpi_data`. A post-check extracts the numbers from the draft and compares them with `kpi_data`. If any number isn't found, the draft is rejected and rewritten once; if it fails again, the answer falls back to a plain KPI table with no commentary.
 
+*As built (Day 11): zero-LLM-maths guardrail.* The [commentary prompt](app/prompts/commentary.md) opens with a guardrail section: the TOOL RESULTS are verified KPI values calculated by Python from read-only SQL rows; the model must use them exactly and never calculate, estimate, round, convert or "correct" a figure; never invent a missing metric (expenses, cash, forecasts, last period); and call a missing or `not_available` value "not available" with its reason. The prompt also says drafts are checked by code. Tests confirm `commentary_node` receives the real `compute_kpis` results, and that a draft with an invented figure, a calculated change ("improved by 12.5%") or a metric that doesn't exist never reaches the answer or the PDF.
+
 *As built (Days 8–9):* the check is in `write_commentary()`. After one failed rewrite it falls back to a fixed template that only quotes `kpi_data`. In the graph, a Q&A answer's figures and names are written **by code** from `kpi_data` (`facts_answer()` in nodes.py); the commentary follows them. For an MIS report, the commentary becomes the PDF summary.
 
 ## 6. Tools and Responsibilities
@@ -295,7 +297,7 @@ Schedule trigger → Supervisor → Data Collection → run_sql → compute_kpis
 5. **MIS Report Agent** → **`make_chart`** for each chart.
 6. **Commentary Agent** writes the narrative from `kpi_data`.
 7. **MIS Report Agent** → **`generate_mis_pdf`** → `pdf_path` and its SHA-256.
-8. **Approval gate** pauses the graph with `interrupt()` and waits for the accountant (section 10).
+8. **Approval gate** pauses the graph with `interrupt()` and waits for the accountant (section 10). *(Day 11: the pause is `interrupt_before=["send_report_node"]`, after `approval_node`.)*
 9. **Approved** → **`send_report`** to `recipient` → END. **Rejected** → back to step 6/7 with the reviewer's comment.
 
 Target from [PROBLEM.md](PROBLEM.md): the report is ready for review by 09:00 Monday.
@@ -362,9 +364,9 @@ flowchart TD
 
 Legend: `[[...]]` = Python tool, `{...}` = decision, `{{...}}` = the human approval gate, dotted lines = the pause while waiting for a person.
 
-### Diagram 3: the graph as built (Day 9)
+### Diagram 3: the graph as built (Days 9–11)
 
-Node names as in [app/graph.py](app/graph.py). Every solid arrow is an edge in the compiled graph.
+Node names as in [app/graph.py](app/graph.py). Solid arrows are edges in the compiled graph; dotted arrows are the pause and the person's decision.
 
 ```mermaid
 flowchart TD
@@ -383,10 +385,13 @@ flowchart TD
     COM -->|AD_HOC_QA answer| E
     COM -->|MIS_REPORT| MIS[["mis_report_node: charts, PDF, request_approval"]]
     MIS -->|failed| ERR
-    MIS --> GATE{{"approval_node: interrupt()"}}
-    GATE -.->|paused until /approve| GATE
-    GATE -->|approved| SEND[["send_report_node: simulated send_report"]]
-    GATE -->|rejected| E
+    MIS --> APR["approval_node: sets pending_action"]
+    APR --> GATE{{"PAUSE: interrupt_before send_report_node"}}
+    GATE -.->|"GET /review, then POST /approve (records the decision)"| DEC{"Recorded decision"}
+    DEC -->|approved| SEND[["send_report_node: checks state + approval record, then simulated send_report"]]
+    DEC -->|rejected: send node never runs| E
+    DEC -.->|resumed with no decision| WAIT{{"send_report_node pauses itself again"}}
+    WAIT -.-> DEC
     SEND --> E
     ERR --> E
 ```
@@ -443,17 +448,32 @@ def approval_gate(state: AgentState):
 
 **Relation to the template:** the template's `approval` node stops at END and waits for `state["approved"]`. `interrupt()` is the same human checkpoint with a proper pause and resume, and it keeps `pending_action` and `approved` filled in, so the existing `/approve` endpoint only has to change how it resumes the graph (Day 11–12).
 
-**As built (Day 9):** `approval_node` in [app/nodes.py](app/nodes.py), with the `MemorySaver` checkpointer.
+**As built (Day 11)** in [app/graph.py](app/graph.py) and [app/nodes.py](app/nodes.py). Day 9 paused with `interrupt()` inside `approval_node`; Day 11 replaced that with LangGraph's `interrupt_before`, so there is one pause, at the last possible point.
+
+```python
+# app/graph.py
+return g.compile(checkpointer=checkpointer or MemorySaver(), interrupt_before=["send_report_node"])
+```
+
+**Resuming is not approval.** A decision has to be *recorded* before the graph moves, and it is checked three times before anything is sent:
+
+1. `resume_approval(graph, config, approve, reviewer, comment)`, called by `POST /approve` or the CLI, records the decision with `record_decision` (valid token, non-empty reviewer, not decided before; `approve` must be a real `True`/`False`).
+2. `send_report_node` sends only if the state says `approved` **and** the approval record for the token says `approved`.
+3. The `send_report` tool checks the token and the PDF's SHA-256 again (section 10 above).
 
 | Situation | What happens |
 |---|---|
-| Report made | `mis_report_node` has called `request_approval`. `approval_node` calls `interrupt()` with the PDF path and recipient. `/chat` returns `pending_action = send_report`. Nothing has been sent. |
-| Resumed with `{"decision": "approved", "reviewer": …}` | `record_decision` records it, `approval_status = "approved"`, and the node routes itself (`Command`) to `send_report_node`. That node checks the status again and calls `send_report` with the token; the tool checks the token and the PDF hash. |
-| Resumed with `"rejected"` | Recorded, `approval_status = "rejected"`, the user is told "not sent", END. No revision loop yet. |
-| Resumed with anything else | Not recorded; the report stays waiting (the node routes back to itself). |
-| Approval in the chat input (e.g. `approval_status: "approved"`) | Ignored: the Supervisor resets the turn's fields, and only a recorded decision counts. "Send without approval" is refused as `ERROR`. |
+| Report made | `mis_report_node` calls `request_approval`; `approval_node` sets `pending_action`; the graph stops before `send_report_node` on the same `thread_id`. `/chat` returns `pending_action = send_report`. Nothing has been sent. |
+| Accountant reviews | `GET /review/{thread_id}` (`pending_review()`) shows the PDF path, recipient, the KPIs exactly as `compute_kpis` returned them, chart paths and the commentary. The pause message also lists the key figures, written by code. |
+| Approved | Recorded, then `update_state(approval_status="approved")` and `invoke(None)` on the same thread. `send_report_node` re-checks and calls `send_report` once. The token is used up. |
+| Rejected | Recorded, then the run is closed with `update_state(..., as_node="send_report_node")`, so **`send_report_node` never runs**. The user is told "not sent". No revision loop yet. |
+| Resumed with no decision (`invoke(None)`, or a raw `Command(resume={"decision": "approved"})`) | `send_report_node` sees `pending`, calls `interrupt()` and waits again. Nothing is sent, and the resume value is ignored: only a recorded decision counts. |
+| State forged to `approved` without a recorded decision | The approval record still says `pending`, so `send_report_node` refuses: "not approved". |
+| Approval in the chat input | Ignored: the Supervisor resets the turn's fields. "Send without approval" is refused as `ERROR`. |
 
-`send_report_node` has exactly one way in, from `approval_node`; a test checks the compiled graph's edges. `/approve` ([app/api.py](app/api.py)) resumes with `Command(resume=…)` and replies "Nothing is waiting for approval" if nothing is paused. A check that made the gate approve automatically failed 9 tests, so the tests guard it.
+**Why the pending case pauses itself:** with `interrupt_before` removed in a test, a pending report used to loop `approval_node ↔ send_report_node` until LangGraph's recursion limit (nothing was sent, but it ran for minutes). `send_report_node` now waits with its own `interrupt()`, so there is no loop even without `interrupt_before`.
+
+**Tested** in [tests/test_guardrails.py](tests/test_guardrails.py): the compiled graph pauses before `send_report_node`; approved, rejected, pending, forged and missing-token cases; bad decisions; one send per approval; Q&A never pauses; `/review` and `/approve` through the API. Breaking each lock on purpose (no `interrupt_before`, trusting the state alone) makes a specific test fail.
 
 ## 11. Financial Calculation Rules
 
@@ -497,6 +517,7 @@ Text-to-SQL is the riskiest step, so it has several independent checks:
 
    *Tested (Day 6):* switching off the SQLGlot check makes 8 tests fail but writes stay blocked by layers 1–2; switching off layers 1–2 makes 1 test fail but SQLGlot still refuses every write. Each layer protects the data on its own.
 4. **Parameterized execution.** Values are bound by `sqlite3`, never pasted into the SQL string, so a customer name like `'); DROP TABLE …` is just text.
+   *Day 11: parameters are checked before binding* (`validate_params()` in [sql_tool.py](app/tools/sql_tool.py)): a dict of at most 20 entries; names are letters, digits and `_`; values are only text (at most 1,000 characters, no NUL), whole or finite numbers, true/false or empty. Lists, dicts, bytes, NaN and oversized text are refused with a plain message. Tested together with `TRUNCATE`, `VACUUM`, an `INSERT` inside a CTE, and `sqlite_master` hidden in a subquery or `UNION`; all refused with the data unchanged. Error messages are checked not to contain file paths, `.env` or key names.
 5. **Limits.** At most 1,000 rows, and a 5-second timeout through SQLite's progress handler.
 
 ### Errors
