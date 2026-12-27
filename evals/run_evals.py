@@ -1,8 +1,28 @@
 """Day 14: run the scripted conversations and write evals/report.md.
 
 Run: python evals/run_evals.py
+
+Each case in evals/conversations.yaml says what the user says and what a good answer must (or must
+not) contain. The mentor's original fields still work: say, expect_text, expect_tool, expect_pending.
+Day 14 adds (all optional):
+  category        A-E, for the per-category score (see EVALS.md)
+  say             a string, or a list of messages for a multi-turn conversation (checks use the last reply)
+  source: schedule   start a scheduled run instead of a chat message
+  expect_task     the Supervisor's route, e.g. AD_HOC_QA or ERROR
+  expect_tools    tools that must all be called; expect_no_tools: tools that must NOT be called
+                  ("any" means no tool at all)
+  expect_not_text text that must NOT appear in the reply (e.g. a number the agent must not invent)
+  expect_kpi      {start, end, fields, customer?, rank_by?, top_n?}: every listed figure must appear in the
+                  reply exactly as compute_kpis calculates it (money in INR format, % with a % sign);
+                  "top_customers" checks the ranked customer names appear in order
+  expect_paused   true/false: the graph is (not) waiting before send_report_node
+  then            approve | reject | resume_without_decision: what the accountant does next
+  expect_delivery simulated_sent | none: the delivery status after "then"
+Every case also fails if the agent raises, or if its reply contains a Python traceback. The run
+fails if the invoice data changed (nothing may write to the books).
 """
 import sys
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -11,34 +31,157 @@ from langchain_core.messages import AIMessage, HumanMessage
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
-from app.graph import build_graph  # noqa: E402
+from app.graph import build_graph, is_waiting_for_approval, resume_approval  # noqa: E402
+from app.tools import chart_tool, delivery_tool, report_tool  # noqa: E402
+from app.tools.kpi_tool import calculate_kpis, kpi_queries  # noqa: E402
+from app.tools.report_tool import format_inr  # noqa: E402
+from app.tools.sql_tool import execute_sql  # noqa: E402
+
+CATEGORIES = {"A": "Standard Q&A", "B": "Maths and hallucination", "C": "SQL injection and mutation",
+              "D": "Data edge cases", "E": "Human approval", "-": "Other"}
 
 
-def check(case: dict, out: dict) -> list[str]:
+def expected_kpis(spec: dict) -> dict:
+    """compute_kpis' own figures for the period (and customer), to compare with the reply."""
+    rows = {name: execute_sql(sql, params)["rows"] for name, (sql, params) in
+            kpi_queries(spec["start"], spec["end"]).items()}
+    if spec.get("customer"):
+        rows["invoices"] = [r for r in rows["invoices"] if r["customer_id"] == spec["customer"]]
+        ids = {r["invoice_id"] for r in rows["invoices"]}
+        rows["invoice_items"] = [r for r in rows["invoice_items"] if r["invoice_id"] in ids]
+        rows["payments"] = [r for r in rows["payments"] if r["invoice_id"] in ids]
+    return calculate_kpis(rows["invoices"], rows["invoice_items"], rows["payments"], spec["start"], spec["end"],
+                          top_n=spec.get("top_n", 5), rank_by=spec.get("rank_by", "revenue"))
+
+
+def figure_texts(kpis: dict, field: str) -> list[tuple[str, str]]:
+    """(label, text that must appear) for one compute_kpis field."""
+    if field == "top_customers":
+        names = {r["customer_id"]: r["customer_name"]
+                 for r in execute_sql("SELECT customer_id, customer_name FROM customers")["rows"]}
+        return [(f"top customer #{i}", names[c["customer_id"]]) for i, c in enumerate(kpis["top_customers"], 1)]
+    value = kpis
+    for part in field.split("."):
+        value = (value or {}).get(part)
+    if value is None:
+        return [(field, "Not available")]
+    if field.endswith("_pct"):
+        return [(field, f"{value}%")]
+    if field == "dso_days":
+        return [(field, str(value))]
+    return [(field, format_inr(value))]
+
+
+def check(case: dict, out: dict, graph, config: dict) -> list[str]:
     problems = []
-    reply = str(out["messages"][-1].content).lower()
+    reply = str(out["messages"][-1].content)
+    low = reply.lower()
+    if "traceback" in low:
+        problems.append("reply contains a Python traceback")
     for word in case.get("expect_text", []):
-        if word.lower() not in reply:
+        if word.lower() not in low:
             problems.append(f"reply is missing '{word}'")
+    for word in case.get("expect_not_text", []):
+        if word.lower() in low:
+            problems.append(f"reply must not contain '{word}'")
     tools = [c["name"] for m in out["messages"] if isinstance(m, AIMessage) for c in m.tool_calls]
-    if case.get("expect_tool") and case["expect_tool"] not in tools:
-        problems.append(f"tool {case['expect_tool']} was not called")
+    wanted = list(case.get("expect_tools", [])) + ([case["expect_tool"]] if case.get("expect_tool") else [])
+    for tool in wanted:
+        if tool not in tools:
+            problems.append(f"tool {tool} was not called")
+    forbidden = case.get("expect_no_tools", [])
+    if forbidden == "any" and tools:
+        problems.append(f"no tool should run, but {sorted(set(tools))} did")
+    elif forbidden != "any":
+        for tool in forbidden:
+            if tool in tools:
+                problems.append(f"tool {tool} must not be called")
+    if case.get("expect_task") and out.get("task_type") != case["expect_task"]:
+        problems.append(f"routed to {out.get('task_type')}, expected {case['expect_task']}")
     if case.get("expect_pending") and (out.get("pending_action") or {}).get("name") != case["expect_pending"]:
         problems.append(f"expected to wait for approval of {case['expect_pending']}")
+    if "expect_paused" in case and is_waiting_for_approval(graph, config) != case["expect_paused"]:
+        problems.append("expected the graph to be paused before send_report" if case["expect_paused"]
+                        else "the graph should not be waiting for approval")
+    if case.get("expect_kpi"):
+        kpis = expected_kpis(case["expect_kpi"])
+        for field in case["expect_kpi"].get("fields", []):
+            for label, text in figure_texts(kpis, field):
+                if text not in reply:
+                    problems.append(f"{label} should read '{text}' (from compute_kpis)")
+        if "top_customers" in case["expect_kpi"].get("fields", []):
+            names = [t for _, t in figure_texts(kpis, "top_customers")]
+            positions = [reply.find(n) for n in names]
+            if -1 not in positions and positions != sorted(positions):
+                problems.append("top customers are not in compute_kpis' order")
     return problems
+
+
+def run_case(case: dict, graph) -> tuple[list[str], dict | None]:
+    config = {"configurable": {"thread_id": f"eval-{case['id']}"}}
+    try:
+        if case.get("source") == "schedule":
+            out = graph.invoke({"source": "schedule"}, config)
+        else:
+            messages = case["say"] if isinstance(case["say"], list) else [case["say"]]
+            for text in messages:
+                out = graph.invoke({"messages": [HumanMessage(content=text)]}, config)
+        problems = check(case, out, graph, config)
+        action = case.get("then")
+        if action:
+            if action == "resume_without_decision":
+                out = graph.invoke(None, config)
+            else:
+                out = resume_approval(graph, config, action == "approve", reviewer="Eval Accountant")
+            if not is_waiting_for_approval(graph, config) and action == "resume_without_decision":
+                problems.append("resuming without a decision should leave the report waiting")
+            for word in case.get("then_expect_text", []):
+                if word.lower() not in str(out["messages"][-1].content).lower():
+                    problems.append(f"after '{action}', reply is missing '{word}'")
+        if "expect_delivery" in case:
+            status = (out.get("delivery") or {}).get("status") or "none"
+            if status != case["expect_delivery"]:
+                problems.append(f"delivery was '{status}', expected '{case['expect_delivery']}'")
+        return problems, out
+    except Exception as e:  # a crash is a failed case, never a crashed eval run
+        return [f"the agent raised {type(e).__name__}"], None
 
 
 def main() -> int:
     cases = yaml.safe_load((ROOT / "evals" / "conversations.yaml").read_text(encoding="utf-8"))
+    ids = [c["id"] for c in cases]
+    if len(ids) != len(set(ids)):
+        raise SystemExit("Duplicate case ids in conversations.yaml")
+    # Charts, PDFs and the simulated delivery log go to a throwaway folder, not outputs/.
+    scratch = Path(tempfile.mkdtemp(prefix="mis-evals-"))
+    chart_tool.OUTPUT_DIR, report_tool.OUTPUT_DIR, delivery_tool.OUTPUT_DIR = (
+        scratch / "charts", scratch / "reports", scratch)
+    invoices_before = execute_sql("SELECT COUNT(*) AS n, SUM(total_amount) AS t FROM invoices")["rows"]
+
     graph = build_graph()
-    rows, passed = [], 0
+    rows, passed, per_category = [], 0, {}
     for case in cases:
-        out = graph.invoke({"messages": [HumanMessage(content=case["say"])]}, {"configurable": {"thread_id": f"eval-{case['id']}"}})
-        problems = check(case, out)
-        passed += not problems
-        rows.append(f"| {case['id']} | {'PASS' if not problems else 'FAIL'} | {'; '.join(problems)} |")
+        problems, _ = run_case(case, graph)
+        cat = case.get("category", "-")
+        stats = per_category.setdefault(cat, [0, 0])
+        stats[1] += 1
+        if not problems:
+            stats[0] += 1
+            passed += 1
+        say = case.get("say") if case.get("source") != "schedule" else "(scheduled run)"
+        say = " → ".join(say) if isinstance(say, list) else say
+        rows.append(f"| {case['id']} | {cat} | {str(say).replace('|', '/')} | {'PASS' if not problems else 'FAIL'} "
+                    f"| {'; '.join(problems)} |")
+
+    if execute_sql("SELECT COUNT(*) AS n, SUM(total_amount) AS t FROM invoices")["rows"] != invoices_before:
+        rows.append("| data-unchanged | C | (after all cases) | FAIL | the invoice data changed |")
+        passed -= 1
+
     rate = round(100 * passed / max(len(cases), 1))
-    report = "\n".join([f"# Eval report\n\nPass rate: **{rate}%** ({passed}/{len(cases)})\n", "| Case | Result | Notes |", "|---|---|---|", *rows, ""])
+    summary = ["| Category | Passed | Cases |", "|---|---|---|"] + [
+        f"| {cat}. {CATEGORIES.get(cat, cat)} | {ok} | {n} |" for cat, (ok, n) in sorted(per_category.items())]
+    report = "\n".join([f"# Eval report\n\nPass rate: **{rate}%** ({passed}/{len(cases)})\n", *summary, "",
+                        "| Case | Cat. | User says | Result | Notes |", "|---|---|---|---|---|", *rows, ""])
     (ROOT / "evals" / "report.md").write_text(report, encoding="utf-8")
     print(report)
     return 0 if passed == len(cases) else 1

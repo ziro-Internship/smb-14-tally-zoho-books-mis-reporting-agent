@@ -19,7 +19,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command, interrupt
 
 from app.agents import classify_by_rules, route_request, write_commentary
-from app.planning import (MAX_SQL_RETRIES, PlanError, SqlPlanError, default_report_date, outside_data,
+from app.planning import (MAX_SQL_RETRIES, PLAN_KEYS, PlanError, SqlPlanError, default_report_date, outside_data,
                           plan_follow_up, plan_mis_report, plan_question, plan_sql_with_llm, resolve_period)
 from app.schemas import Commentary, TaskType
 from app.state import AgentState
@@ -93,7 +93,8 @@ def facts_answer(plan: dict, kpis: dict) -> str:
             ("Output GST", format_inr(gst.get("output_total")) if gst else "Not available"),
             (f"Receivables as of {kpis['period']['as_of']}", format_inr(kpis.get("receivables"))),
             ("DSO (days)", str(kpis["dso_days"]) if kpis.get("dso_days") is not None else "Not available")]
-    return "\n".join([f"Key figures for {label} ({kpis.get('invoice_count', 0)} invoices):",
+    who = f"{plan['customer_name']} ({plan['customer_id']}), " if plan.get("intent") == "customer_kpis" else ""
+    return "\n".join([f"Key figures for {who}{label} ({kpis.get('invoice_count', 0)} invoices):",
                       *[f"- {k}: {v}" for k, v in rows]])
 
 
@@ -210,9 +211,16 @@ def kpi_node(state: AgentState):
     period = plan["period"]
     args = {"period_start": period["start"], "period_end": period["end"],
             "top_n": plan.get("top_n", 5), "rank_by": plan.get("rank_by", "revenue")}
+    invoices, items, payments = rows["invoices"], rows["invoice_items"], rows["payments"]
+    if plan.get("intent") == "customer_kpis":  # Day 14: one customer's rows only, same calculation
+        invoices = [r for r in invoices if r["customer_id"] == plan["customer_id"]]
+        ids = {r["invoice_id"] for r in invoices}
+        items = [r for r in items if r["invoice_id"] in ids]
+        payments = [r for r in payments if r["invoice_id"] in ids]
+        args["customer_id"] = plan["customer_id"]
     try:
-        kpis = json.loads(to_json(calculate_kpis(rows["invoices"], rows["invoice_items"], rows["payments"],
-                                                 **args)))
+        kpis = json.loads(to_json(calculate_kpis(invoices, items, payments,
+                                                 **{k: v for k, v in args.items() if k != "customer_id"})))
     except KPIInputError as e:
         return {"error_message": f"The figures could not be calculated: {e}"}
     names = {r["customer_id"]: r["customer_name"] for r in rows.get("customers", [])}
@@ -239,7 +247,7 @@ def commentary_node(state: AgentState, llm=None):
         text += f"\n{notes}" if notes else ""
         text += f"\n\nNot available:\n{missing}" if missing else ""
         update["messages"] = [AIMessage(content=text)]
-        update["last_plan"] = {k: plan[k] for k in ("kind", "intent", "period", "top_n", "rank_by")}
+        update["last_plan"] = {k: plan[k] for k in PLAN_KEYS if k in plan}
     return update
 
 

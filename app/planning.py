@@ -150,12 +150,61 @@ NOT_BUILT = {
 }
 
 
+# ---------------------------------------------------------------- customers named in a question (Day 14)
+
+CUSTOMER_ID = re.compile(r"\b[cC]\d{3}\b")
+NAME_FILLER = {"pvt", "ltd", "private", "limited", "llp", "co", "company", "and", "the"}
+AMOUNT_WORDS = re.compile(r"\b(revenue|sales|margin|profit|gst|cgst|sgst|igst|dso|receivables?|outstanding|cogs|"
+                          r"owes?|owed|owing|dues?|how much|business|bought|purchased)\b")
+# A name the user gives that we then fail to find: "customer Ravi Textiles", "does Ravi Textiles owe"
+ASKED_NAME = re.compile(r"\bcustomer\s+(?:named\s+|called\s+)?([A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*)*)"
+                        r"|\bdoes\s+([A-Z][\w&.'-]*(?:\s+[A-Z][\w&.'-]*)*)\s+owe\b")
+
+
+def _core_words(name: str) -> list[str]:
+    return [w for w in re.findall(r"[a-z0-9]+", name.lower()) if w not in NAME_FILLER]
+
+
+def find_customer(question: str) -> dict[str, Any] | None:
+    """Which customer a question names, looked up in the customers table (never guessed).
+    Returns {"status": "found", "customer_id", "customer_name"}, {"status": "missing", "asked"},
+    {"status": "ambiguous", "names"}, or None when the question names no customer."""
+    rows = execute_sql("SELECT customer_id, customer_name FROM customers").get("rows") or []
+    by_id = {r["customer_id"].upper(): r for r in rows}
+    asked_id = CUSTOMER_ID.search(question or "")
+    if asked_id:
+        row = by_id.get(asked_id.group(0).upper())
+        return ({"status": "found", **row} if row else {"status": "missing", "asked": asked_id.group(0).upper()})
+    words = set(re.findall(r"[a-z0-9]+", (question or "").lower()))
+    scored = [(len(core), r) for r in rows if (core := _core_words(r["customer_name"])) and set(core) <= words]
+    if scored:
+        best = max(n for n, _ in scored)
+        hits = [r for n, r in scored if n == best]
+        if len(hits) == 1:
+            return {"status": "found", **hits[0]}
+        return {"status": "ambiguous", "names": sorted(f"{r['customer_name']} ({r['customer_id']})" for r in hits)}
+    named = ASKED_NAME.search(question or "")
+    if named:
+        return {"status": "missing", "asked": (named.group(1) or named.group(2)).strip(" .?!")}
+    return None
+
+
 def plan_question(question: str, report_date: date, llm=None) -> dict[str, Any]:
     """Plan for an AD_HOC_QA question. kind = "kpi" (fixed template), "rows" (SQL Agent) or raises PlanError."""
     t = (question or "").lower()
     period = resolve_period(t, report_date)
     if COMPARE.search(t):
         raise PlanError(NOT_BUILT["compare"])
+    customer = find_customer(question)
+    if customer and customer["status"] == "missing":
+        raise PlanError(f"There is no customer {customer['asked']} in the books, so there are no figures for it. "
+                        "Name a customer by ID (e.g. C022) or by name, or try \"Show me the top 5 customers by "
+                        "gross margin.\"")
+    if customer and customer["status"] == "ambiguous":
+        raise PlanError("More than one customer matches: " + "; ".join(customer["names"]) + ". Which one do you mean?")
+    if customer and AMOUNT_WORDS.search(t):
+        return {"kind": "kpi", "intent": "customer_kpis", "period": period, "top_n": 5, "rank_by": "revenue",
+                "customer_id": customer["customer_id"], "customer_name": customer["customer_name"]}
     top = TOP_CUSTOMERS.search(t)
     if top:
         number = re.search(r"\btop\s*(\d+)\b", t)
@@ -207,6 +256,7 @@ def plan_mis_report(report_date: date, text: str = "") -> dict[str, Any]:
 
 # ---------------------------------------------------------------- follow-up questions (Day 10 memory)
 
+PLAN_KEYS = ("kind", "intent", "period", "top_n", "rank_by", "customer_id", "customer_name")
 FOLLOW_UP = re.compile(r"^\s*(and|what about|how about|same (for|but)|now|also|then|ok(ay)?)\b")
 RANK_BY_REVENUE = re.compile(r"\b(by|on)\s+(revenue|sales)\b")
 RANK_BY_MARGIN = re.compile(r"\b(by|on)\s+(gross\s+)?(margin|profit)\b")
@@ -231,13 +281,14 @@ def plan_follow_up(question: str, previous: dict[str, Any] | None, report_date: 
     looks_like_follow_up = FOLLOW_UP.match(t) or len(re.findall(r"\w+", t)) <= 4
     if not (changes and looks_like_follow_up):
         return None
-    plan = {k: previous[k] for k in ("kind", "intent", "period", "top_n", "rank_by")}
+    plan = {k: previous[k] for k in PLAN_KEYS if k in previous}
     plan["period"] = new_period if has_period else previous["period"]
     plan["follow_up_of"] = {k: previous[k] for k in ("intent", "period", "top_n", "rank_by")}
     if other_kpi:
         plan["intent"] = "kpi_summary"
     if by_revenue or by_margin or top:
         plan["intent"] = "top_customers"
+        plan.pop("customer_id", None), plan.pop("customer_name", None)
     if by_revenue:
         plan["rank_by"] = "revenue"
     if by_margin:
