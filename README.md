@@ -52,7 +52,18 @@ Each agent gets only the tools it needs, and **no agent can call `send_report`**
 - **No maths by the AI:** the commentary prompt says the KPI values are already verified and must never be calculated, estimated, invented or changed, and that missing values are called "not available". Code checks every draft, and a draft with an unsupported number is replaced by a fixed template before it can reach the answer or the PDF.
 - **Read-only SQL with checked inputs:** `run_sql` allows one read-only `SELECT` on the four tables, checked with SQLGlot, including inside CTEs and subqueries, on a database that refuses writes. Values are bound as `:named` parameters, which are now checked too (plain text or numbers, sensible length, at most 20). Errors are plain messages that don't expose files, keys or internals.
 
-43 tests in [tests/test_guardrails.py](tests/test_guardrails.py) cover the pause, approved, rejected and pending reports, commentary numbers and unsafe SQL. The full suite has 299 passing tests and the evals pass 6 of 6.
+43 tests in [tests/test_guardrails.py](tests/test_guardrails.py) cover the pause, approved, rejected and pending reports, commentary numbers and unsafe SQL. The full suite had 299 passing tests at the end of Day 11.
+
+**Web chat (Day 12):** run `uvicorn app.api:app --reload` and open http://127.0.0.1:8000/ to chat with the agent in the browser. Each browser chat keeps its own memory (its chat ID is the `thread_id`). When an MIS report is ready, a review panel shows the key figures and the PDF, with **Approve and send** and **Reject** buttons; nothing is sent without that click. `/chat` returns `status: answered` or `paused`, and `/approve` returns `dispatched`, `rejected` or `nothing_waiting`. If `APPROVER_KEY` is set in `.env`, only someone with that key can approve. Telegram or WhatsApp can later call the same endpoints. 16 tests in [tests/test_api.py](tests/test_api.py).
+
+**Edge cases (Day 13):**
+
+- **A bad query gets a second chance:** if the AI's SQL breaks the rules (an unknown table, a write) or fails when run (an unknown column), the error goes back to it to fix, at most twice. After that it says plainly that it couldn't answer. Bad SQL never reaches the data.
+- **No data means "no data":** a question about a period outside the books ("revenue in 2024", "January 2026", "Q4") says so and gives the dates the books cover, instead of showing ₹0.00. No report is built for such a period.
+- **No division by zero:** a period with zero sales shows margin % and DSO as "not available" with the reason, never 0% or an error.
+- **Ready for real books:** read-only importers for a Tally Prime XML export and the Zoho Books API ([app/ingest/](app/ingest/)). A bad voucher or record is skipped with a reason, an empty export gives empty tables, and missing costs or taxes stay "not available". Zoho rate limits, expired tokens and empty replies are handled, and errors never show the token. They aren't connected to the agent yet; it still uses the synthetic data.
+
+55 tests in [tests/test_edge_cases.py](tests/test_edge_cases.py), with no real network calls. The full suite has 370 passing tests and the evals pass 6 of 6.
 
 ## How it works
 <Short explanation + the graph diagram from DESIGN.md.>
