@@ -63,7 +63,18 @@ Each agent gets only the tools it needs, and **no agent can call `send_report`**
 - **No division by zero:** a period with zero sales shows margin % and DSO as "not available" with the reason, never 0% or an error.
 - **Ready for real books:** read-only importers for a Tally Prime XML export and the Zoho Books API ([app/ingest/](app/ingest/)). A bad voucher or record is skipped with a reason, an empty export gives empty tables, and missing costs or taxes stay "not available". Zoho rate limits, expired tokens and empty replies are handled, and errors never show the token. They aren't connected to the agent yet; it still uses the synthetic data.
 
-55 tests in [tests/test_edge_cases.py](tests/test_edge_cases.py), with no real network calls. The full suite has 370 passing tests and the evals pass 6 of 6.
+55 tests in [tests/test_edge_cases.py](tests/test_edge_cases.py), with no real network calls. The full suite had 370 passing tests at the end of Day 13.
+
+**Questions about one customer (Day 14):** name a customer by ID or full name ("How much does C022 owe?", "Calculate gross margin percentage for Chahal Enterprises") and the agent gives that customer's sales, margin, GST, receivables and DSO, calculated by `compute_kpis` on that customer's invoices only. A customer that doesn't exist ("C999", "Ravi Textiles") gets "There is no customer … in the books" and no figures; a name that matches more than one customer gets a question back.
+
+**Evals (Day 14):** 30 scripted conversations in [evals/conversations.yaml](evals/conversations.yaml) check how well and how safely the agent answers. They're grouped in five categories: standard questions, maths requests, attempts to change the data, missing or unusual data, and the approval flow. Each case checks the answer and also what the agent did:
+
+- which route and tools it used, and which tools it must **not** use;
+- every figure, compared exactly against `compute_kpis`;
+- for reports: that it pauses, and what approving, rejecting or resuming without a decision does;
+- that nothing crashes and the invoice data is never changed.
+
+Run `python evals/run_evals.py`. **All 30 pass (100%, target ≥ 90%)**, and switching off a safeguard on purpose makes the matching cases fail. Results, method and known limits are in [EVALS.md](EVALS.md). The full suite has 370 passing tests.
 
 ## How it works
 <Short explanation + the graph diagram from DESIGN.md.>
