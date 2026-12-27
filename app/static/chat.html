@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MIS agent chat</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --panel: #ffffff; --text: #1d2330; --muted: #5d6678; --line: #dde1e8;
+    --you: #2a6fb0; --you-text: #ffffff; --agent: #eef1f5; --warn-bg: #fff6e0; --warn-line: #e5b64a;
+    --ok: #1f7a4d; --bad: #b23b3b; --focus: #2a6fb0;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14171c; --panel: #1c2027; --text: #e6e9ef; --muted: #9aa3b2; --line: #2e343e;
+      --you: #3b82c4; --you-text: #ffffff; --agent: #252a33; --warn-bg: #3a3220; --warn-line: #c9992f;
+      --ok: #4cbf86; --bad: #e07070; --focus: #6aa8e0;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; min-height: 100vh; }
+  header { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+  h1 { font-size: 1.15rem; margin: 0; }
+  .meta { color: var(--muted); font-size: .85rem; }
+  .meta button { font-size: .85rem; }
+  #log { flex: 1; display: flex; flex-direction: column; gap: 10px; padding: 16px 0; }
+  .msg { max-width: 88%; padding: 10px 12px; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .you { align-self: flex-end; background: var(--you); color: var(--you-text); }
+  .agent { align-self: flex-start; background: var(--agent); }
+  .error { align-self: flex-start; background: var(--warn-bg); border: 1px solid var(--warn-line); }
+  .hint { color: var(--muted); font-size: .9rem; }
+  .hint button { margin: 4px 6px 0 0; }
+  #review { display: none; background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: 10px;
+            padding: 12px; margin-bottom: 12px; }
+  #review h2 { font-size: 1rem; margin: 0 0 6px; }
+  #review dl { display: grid; grid-template-columns: max-content 1fr; gap: 2px 12px; margin: 8px 0; }
+  #review dt { color: var(--muted); }
+  #review dd { margin: 0; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+  form#ask { display: flex; gap: 8px; position: sticky; bottom: 0; background: var(--bg); padding: 8px 0 16px; }
+  input[type=text] { flex: 1; min-width: 0; padding: 10px; border: 1px solid var(--line); border-radius: 8px;
+                     background: var(--panel); color: var(--text); font: inherit; }
+  button { padding: 9px 14px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel);
+           color: var(--text); font: inherit; cursor: pointer; }
+  button.primary { background: var(--you); color: var(--you-text); border-color: var(--you); }
+  button.approve { background: var(--ok); color: #fff; border-color: var(--ok); }
+  button.reject { background: var(--bad); color: #fff; border-color: var(--bad); }
+  button:disabled { opacity: .6; cursor: wait; }
+  :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  a { color: var(--you); }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>MIS agent chat</h1>
+    <div class="meta">Synthetic demo data · chat <span id="tid"></span> · <button type="button" id="newchat">New chat</button></div>
+  </header>
+
+  <div id="log" aria-live="polite">
+    <div class="msg agent">Ask about sales, gross margin, GST, receivables or top customers, or ask for the MIS report. Nothing is ever sent without the accountant's approval.</div>
+    <div class="hint">Try:
+      <button type="button" class="ex">Show me the top 5 customers by gross margin.</button>
+      <button type="button" class="ex">What about last month?</button>
+      <button type="button" class="ex">Prepare the weekly MIS report</button>
+    </div>
+  </div>
+
+  <section id="review" aria-label="Report waiting for approval">
+    <h2>Report waiting for the accountant's approval</h2>
+    <div class="hint">Nothing has been sent. Check the PDF and figures, then decide.</div>
+    <dl id="facts"></dl>
+    <p><a id="pdf" href="#" target="_blank" rel="noopener">Open the PDF</a></p>
+    <div class="row">
+      <input type="text" id="reviewer" placeholder="Reviewer name" value="Accountant" aria-label="Reviewer name">
+      <input type="text" id="comment" placeholder="Comment (optional)" aria-label="Comment">
+      <input type="password" id="key" placeholder="Approver key (if set)" aria-label="Approver key">
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button type="button" class="approve" id="yes">Approve and send</button>
+      <button type="button" class="reject" id="no">Reject</button>
+    </div>
+  </section>
+
+  <form id="ask">
+    <input type="text" id="text" autocomplete="off" maxlength="4000" placeholder="Type a question…" aria-label="Your message">
+    <button class="primary" id="send">Send</button>
+  </form>
+</main>
+<script>
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const newId = () => "web-" + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(16).slice(2));
+  let threadId;
+  try { threadId = localStorage.getItem("mis-thread") || newId(); localStorage.setItem("mis-thread", threadId); }
+  catch (e) { threadId = newId(); }
+  $("tid").textContent = threadId.slice(0, 12);
+
+  function add(text, cls) {
+    const div = document.createElement("div");
+    div.className = "msg " + cls;
+    div.textContent = text;              // plain text only: never rendered as HTML
+    $("log").appendChild(div);
+    div.scrollIntoView({ block: "end" });
+  }
+
+  async function call(url, options) {
+    const res = await fetch(url, options);
+    let data = {};
+    try { data = await res.json(); } catch (e) { /* not JSON */ }
+    if (!res.ok) {
+      const detail = typeof data.detail === "string" ? data.detail : "The request was not accepted.";
+      throw new Error(detail);
+    }
+    return data;
+  }
+
+  function inr(v) { return v == null ? "Not available" : "INR " + Number(v).toLocaleString("en-IN", { minimumFractionDigits: 2 }); }
+
+  async function showReview() {
+    const data = await call("/review/" + encodeURIComponent(threadId));
+    if (!data.waiting) { $("review").style.display = "none"; return; }
+    const k = data.review.kpis || {};
+    const rows = [
+      ["Period", k.period ? k.period.start + " to " + k.period.end : "Not available"],
+      ["Sales", inr(k.revenue)],
+      ["Gross margin", inr(k.gross_margin) + (k.gross_margin_pct != null ? " (" + k.gross_margin_pct + "%)" : "")],
+      ["Receivables", inr(k.receivables)],
+      ["Send to", data.review.recipient || "Not set"],
+    ];
+    const dl = $("facts"); dl.replaceChildren();
+    for (const [label, value] of rows) {
+      const dt = document.createElement("dt"); dt.textContent = label;
+      const dd = document.createElement("dd"); dd.textContent = value;
+      dl.append(dt, dd);
+    }
+    $("pdf").href = "/review/" + encodeURIComponent(threadId) + "/pdf";
+    $("review").style.display = "block";
+  }
+
+  async function send(text) {
+    if (!text.trim()) return;
+    add(text, "you");
+    $("send").disabled = true;
+    try {
+      const data = await call("/chat", { method: "POST", headers: { "Content-Type": "application/json" },
+                                         body: JSON.stringify({ thread_id: threadId, message: text }) });
+      add(data.reply, "agent");
+      if (data.status === "paused") await showReview();
+    } catch (e) { add(e.message, "error"); }
+    finally { $("send").disabled = false; $("text").focus(); }
+  }
+
+  async function decide(approve) {
+    $("yes").disabled = $("no").disabled = true;
+    const headers = { "Content-Type": "application/json" };
+    if ($("key").value) headers["X-Approver-Key"] = $("key").value;
+    try {
+      const data = await call("/approve", { method: "POST", headers,
+        body: JSON.stringify({ thread_id: threadId, approve, reviewer: $("reviewer").value, comment: $("comment").value }) });
+      add(data.reply, "agent");
+      await showReview();
+    } catch (e) { add(e.message, "error"); }
+    finally { $("yes").disabled = $("no").disabled = false; }
+  }
+
+  $("ask").addEventListener("submit", (ev) => { ev.preventDefault(); const t = $("text").value; $("text").value = ""; send(t); });
+  document.querySelectorAll(".ex").forEach((b) => b.addEventListener("click", () => send(b.textContent)));
+  $("yes").addEventListener("click", () => decide(true));
+  $("no").addEventListener("click", () => decide(false));
+  $("newchat").addEventListener("click", () => {
+    try { localStorage.removeItem("mis-thread"); } catch (e) { /* ignore */ }
+    location.reload();
+  });
+  showReview().catch(() => {});      // a report may already be waiting in this chat
+</script>
+</body>
+</html>
