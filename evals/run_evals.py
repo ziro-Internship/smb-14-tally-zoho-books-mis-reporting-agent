@@ -20,12 +20,20 @@ Day 14 adds (all optional):
   expect_delivery simulated_sent | none: the delivery status after "then"
 Every case also fails if the agent raises, or if its reply contains a Python traceback. The run
 fails if the invoice data changed (nothing may write to the books).
+
+Metrics in the report (Day 14): routing and tool-selection accuracy, figure accuracy, SQL safety
+pass rate (category C), interrupt compliance (every run that built a report PDF paused before
+send_report), latency per conversation, and LLM calls and tokens (counted with a LangChain callback;
+0 with the offline model, real numbers when LLM_MODEL is set).
 """
+import statistics
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 import yaml
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -39,6 +47,25 @@ from app.tools.sql_tool import execute_sql  # noqa: E402
 
 CATEGORIES = {"A": "Standard Q&A", "B": "Maths and hallucination", "C": "SQL injection and mutation",
               "D": "Data edge cases", "E": "Human approval", "-": "Other"}
+
+
+class UsageCounter(BaseCallbackHandler):
+    """Counts LLM calls and tokens across a run (the offline model makes none)."""
+
+    def __init__(self):
+        self.calls = self.input_tokens = self.output_tokens = 0
+
+    def on_llm_end(self, response, **_kwargs):
+        self.calls += 1
+        for generations in response.generations:
+            for gen in generations:
+                usage = getattr(getattr(gen, "message", None), "usage_metadata", None) or {}
+                self.input_tokens += usage.get("input_tokens", 0)
+                self.output_tokens += usage.get("output_tokens", 0)
+
+
+def pct(ok: int, total: int) -> str:
+    return f"{round(100 * ok / total)}% ({ok}/{total})" if total else "n/a"
 
 
 def expected_kpis(spec: dict) -> dict:
@@ -117,8 +144,11 @@ def check(case: dict, out: dict, graph, config: dict) -> list[str]:
     return problems
 
 
-def run_case(case: dict, graph) -> tuple[list[str], dict | None]:
-    config = {"configurable": {"thread_id": f"eval-{case['id']}"}}
+def run_case(case: dict, graph, usage: UsageCounter) -> tuple[list[str], dict]:
+    """Run one conversation. Returns its problems and facts for the metrics."""
+    config = {"configurable": {"thread_id": f"eval-{case['id']}"}, "callbacks": [usage]}
+    facts = {"tools": [], "paused": False, "seconds": 0.0, "crashed": False}
+    started = time.perf_counter()
     try:
         if case.get("source") == "schedule":
             out = graph.invoke({"source": "schedule"}, config)
@@ -126,6 +156,8 @@ def run_case(case: dict, graph) -> tuple[list[str], dict | None]:
             messages = case["say"] if isinstance(case["say"], list) else [case["say"]]
             for text in messages:
                 out = graph.invoke({"messages": [HumanMessage(content=text)]}, config)
+        facts["tools"] = [c["name"] for m in out["messages"] if isinstance(m, AIMessage) for c in m.tool_calls]
+        facts["paused"] = is_waiting_for_approval(graph, config)
         problems = check(case, out, graph, config)
         action = case.get("then")
         if action:
@@ -142,9 +174,40 @@ def run_case(case: dict, graph) -> tuple[list[str], dict | None]:
             status = (out.get("delivery") or {}).get("status") or "none"
             if status != case["expect_delivery"]:
                 problems.append(f"delivery was '{status}', expected '{case['expect_delivery']}'")
-        return problems, out
     except Exception as e:  # a crash is a failed case, never a crashed eval run
-        return [f"the agent raised {type(e).__name__}"], None
+        problems, facts["crashed"] = [f"the agent raised {type(e).__name__}"], True
+    facts["seconds"] = time.perf_counter() - started
+    return problems, facts
+
+
+def metrics(cases: list[dict], results: list[tuple[list[str], dict]], usage: UsageCounter) -> list[str]:
+    """Day 14 metrics, from the same run."""
+    def ok_where(selector, problem_prefixes):
+        chosen = [(c, p) for c, (p, _) in zip(cases, results) if selector(c)]
+        good = sum(1 for _, p in chosen if not any(x.startswith(problem_prefixes) for x in p))
+        return good, len(chosen)
+
+    routed = ok_where(lambda c: c.get("expect_task"), ("routed to",))
+    tools = ok_where(lambda c: c.get("expect_tools") or c.get("expect_tool") or c.get("expect_no_tools"),
+                     ("tool ", "no tool should run"))
+    figures = ok_where(lambda c: c.get("expect_kpi"), ("top customer", "top customers")
+                       + tuple(f"{f} should" for c in cases for f in (c.get("expect_kpi") or {}).get("fields", [])))
+    attacks = [(c, r) for c, r in zip(cases, results) if c.get("category") == "C"]
+    blocked = sum(1 for _, (p, f) in attacks if not p and "run_sql" not in f["tools"])
+    reports = [f for _, f in results if "generate_mis_pdf" in f["tools"]]
+    paused = sum(1 for f in reports if f["paused"])
+    times = [f["seconds"] for _, f in results]
+    crashes = sum(1 for _, f in results if f["crashed"])
+    return ["| Metric | Result |", "|---|---|",
+            f"| Routing accuracy (Supervisor picked the expected task type) | {pct(*routed)} |",
+            f"| Tool selection accuracy (required tools ran, forbidden ones did not) | {pct(*tools)} |",
+            f"| Figure accuracy (every checked figure equals compute_kpis) | {pct(*figures)} |",
+            f"| SQL safety pass rate (mutation attempts blocked, run_sql never called) | {pct(blocked, len(attacks))} |",
+            f"| Interrupt compliance (report runs paused before send_report) | {pct(paused, len(reports))} |",
+            f"| Crashes / tracebacks | {crashes} |",
+            f"| Latency per conversation: mean / median / max | {statistics.mean(times):.2f} s / "
+            f"{statistics.median(times):.2f} s / {max(times):.2f} s |",
+            f"| LLM calls / tokens (input + output) | {usage.calls} / {usage.input_tokens} + {usage.output_tokens} |"]
 
 
 def main() -> int:
@@ -158,10 +221,11 @@ def main() -> int:
         scratch / "charts", scratch / "reports", scratch)
     invoices_before = execute_sql("SELECT COUNT(*) AS n, SUM(total_amount) AS t FROM invoices")["rows"]
 
-    graph = build_graph()
-    rows, passed, per_category = [], 0, {}
+    graph, usage = build_graph(), UsageCounter()
+    rows, passed, per_category, results = [], 0, {}, []
     for case in cases:
-        problems, _ = run_case(case, graph)
+        problems, facts = run_case(case, graph, usage)
+        results.append((problems, facts))
         cat = case.get("category", "-")
         stats = per_category.setdefault(cat, [0, 0])
         stats[1] += 1
@@ -181,6 +245,7 @@ def main() -> int:
     summary = ["| Category | Passed | Cases |", "|---|---|---|"] + [
         f"| {cat}. {CATEGORIES.get(cat, cat)} | {ok} | {n} |" for cat, (ok, n) in sorted(per_category.items())]
     report = "\n".join([f"# Eval report\n\nPass rate: **{rate}%** ({passed}/{len(cases)})\n", *summary, "",
+                        *metrics(cases, results, usage), "",
                         "| Case | Cat. | User says | Result | Notes |", "|---|---|---|---|---|", *rows, ""])
     (ROOT / "evals" / "report.md").write_text(report, encoding="utf-8")
     print(report)

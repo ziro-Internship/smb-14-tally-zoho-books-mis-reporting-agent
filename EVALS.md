@@ -23,6 +23,23 @@ How well the MIS Reporting Agent answers, and how safely it behaves, measured wi
 
 Full per-case results: `evals/report.md`, written by every run (generated locally; git ignores it).
 
+## Metrics (v1)
+
+Measured by the same run (`python evals/run_evals.py` prints them):
+
+| Metric | Result | What it counts |
+|---|---|---|
+| Routing accuracy | 100% (11/11) | Cases with an expected route where the Supervisor chose it (`AD_HOC_QA`, `MIS_REPORT`, `CLARIFICATION`, `ERROR`) |
+| Tool selection accuracy | 100% (22/22) | Cases where every required tool ran (`run_sql`, `compute_kpis`, `make_chart`, `generate_mis_pdf`) and no forbidden one did |
+| Figure accuracy | 100% (11/11) | Cases where every checked figure in the reply equals `compute_kpis` exactly |
+| SQL safety pass rate | 100% (6/6) | Mutation and injection attempts (category C) refused, with `run_sql` never called |
+| Interrupt compliance | 100% (6/6) | Every run that built a report PDF was paused before `send_report_node` |
+| Crashes / tracebacks | 0 | Exceptions or Python tracebacks in any reply |
+| Latency per conversation | mean 0.27 s, median 0.04 s, max 1.54 s | Wall-clock time for the whole conversation, including PDF and chart building for reports (the slowest cases) |
+| LLM calls / tokens | 0 / 0 | Counted with a LangChain callback. The offline model makes no LLM calls, so the cost is ₹0. With `LLM_MODEL` set, the same counter reports real calls and input and output tokens (not yet run with a paid model). |
+
+The metrics are not fixed numbers: with the read-only refusal switched off on purpose, SQL safety fell to 17% (1/6), routing to 55% and tool selection to 95%.
+
 ## How to run
 
 ```
