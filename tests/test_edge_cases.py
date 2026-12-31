@@ -279,7 +279,8 @@ def test_tally_vouchers_with_missing_or_bad_tags_are_skipped(voucher, reason):
 
 @pytest.mark.parametrize("text", ["", "   ", tally(), "<ENVELOPE></ENVELOPE>"])
 def test_empty_tally_exports_give_empty_tables(text):
-    assert parse_tally_xml(text) == {"invoices": [], "invoice_items": [], "payments": [], "skipped": []}
+    assert parse_tally_xml(text) == {"invoices": [], "invoice_items": [], "payments": [], "skipped": [],
+                                    "warnings": []}
 
 
 @pytest.mark.parametrize("text, message", [

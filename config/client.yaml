@@ -1,14 +1,40 @@
 # Day 17: everything that changes from one business to the next lives here, not in code.
-client_name: Demo Client
-business_type: <e.g. college, restaurant, hostel, clinic>
+# API keys and credentials never go here: they stay in .env. See ADOPTION.md.
+# All details below are synthetic (fictional business, example.com addresses).
+client_id: alpha_traders            # lowercase; used in file names such as the MIS PDF
+company_name: Alpha Synthetic Traders Pvt Ltd   # shown on reports
+client_name: Demo Client            # short label (older key; company_name is used when both are set)
+business_type: wholesale trading (FMCG)
 city: Hyderabad
 language: en
 timezone: Asia/Kolkata
 contact_hours: "09:00-21:00"
-currency: INR
+currency: INR                       # only INR is supported
+financial_year_start: "04-01"       # April: Q1 = April-June
 # Actions that always need a human "yes" first
 needs_approval:
   - send_message
   - send_report   # Day 7: the accountant approves the MIS PDF first
 # Day 9: who receives the approved MIS report (simulated delivery only; example.com is a reserved demo domain)
 report_recipient: owner@example.com
+
+reporting:
+  mis_frequency: weekly             # weekly or monthly
+  recipient_name: Owner, Alpha Synthetic Traders
+  approval_email: accountant@example.com
+
+# Where the books come from: a folder of CSVs (DATA_SCHEMA.md) or of Tally XML exports.
+data:
+  source: csv
+  path: data
+
+# Only used with data.source: tally_xml. This client's books are CSVs, so the names below are the
+# standard Tally ledgers its data maps to (DATA_CARD.md), kept for when it switches to Tally exports.
+ledger_mappings:
+  sales_accounts: ["Sales Accounts"]
+  cgst_ledgers: ["Output CGST"]
+  sgst_ledgers: ["Output SGST"]
+  igst_ledgers: ["Output IGST"]
+  cash_accounts: ["Cash-in-Hand"]
+  bank_accounts: ["Bank Accounts"]
+  ignore_ledgers: ["Round Off"]

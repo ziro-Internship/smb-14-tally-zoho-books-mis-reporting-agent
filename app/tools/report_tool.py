@@ -73,6 +73,7 @@ def _table(rows: list[list[str]], widths: list[float]) -> Table:
 
 def build_mis_pdf(kpis: dict[str, Any], chart_paths: list[str] | None = None, summary: str | None = None,
                   out_path: Path | str | None = None, client_name: str = "Demo Client",
+                  prepared_for: str | None = None, client_id: str | None = None,
                   title: str = "Weekly MIS Report") -> dict[str, Any]:
     """Write the MIS PDF. kpis: compute_kpis output (Decimals or strings).
 
@@ -85,7 +86,8 @@ def build_mis_pdf(kpis: dict[str, Any], chart_paths: list[str] | None = None, su
     start, end, as_of = (str(period.get(k)) for k in ("start", "end", "as_of"))
     if out_path is None:
         OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-        out_path = OUTPUT_DIR / f"mis_{start}_{end}.pdf"
+        prefix = f"mis_{client_id}_" if client_id else "mis_"   # Day 17: clients never share a file
+        out_path = OUTPUT_DIR / f"{prefix}{start}_{end}.pdf"
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -95,7 +97,8 @@ def build_mis_pdf(kpis: dict[str, Any], chart_paths: list[str] | None = None, su
         Paragraph(escape(title), styles["Title"]),
         Paragraph(f"<b>{escape(client_name)}</b> &nbsp;|&nbsp; Reporting period: {escape(start)} to {escape(end)}"
                   f" &nbsp;|&nbsp; Receivables as of {escape(as_of)}", styles["Normal"]),
-        Paragraph("Prepared for accountant review. Not to be sent before approval.", small),
+        Paragraph((f"For {escape(prepared_for)}. " if prepared_for else "")
+                  + "Prepared for accountant review. Not to be sent before approval.", small),
         Spacer(1, 0.4 * cm),
         Paragraph("Key figures", styles["Heading2"]),
     ]

@@ -4,7 +4,8 @@ All of this is plain Python with fixed rules, so the same question always gets t
 - Period words ("this month", "Q2", "last week") are measured from a REPORT DATE, never from
   today's clock. The default report date is the latest invoice date in the data (the synthetic
   books end in December 2025), overridable with MIS_REPORT_DATE or state["report_date"].
-- Quarters follow the Indian financial year: Q1 = April-June.
+- Quarters follow the client's financial year (financial_year_start in the client profile, Day 17);
+  the default is the Indian financial year, Q1 = April-June.
 - A question a fixed template covers gets a template plan. Otherwise, with a real LLM, the SQL
   Agent writes one SELECT (checked again by run_sql); offline, the agent says it can't answer yet.
 """
@@ -85,10 +86,17 @@ def _month(year: int, month: int) -> tuple[date, date]:
     return date(year, month, 1), date(year, month, calendar.monthrange(year, month)[1])
 
 
-def _fy_quarter(d: date, offset: int = 0) -> tuple[date, date]:
-    """Indian financial-year quarter containing d (Q1 = Apr-Jun). offset=-1 is the quarter before."""
-    months = d.year * 12 + (d.month - 1)              # months since year 0
-    first = months - (d.month - 4) % 3 + offset * 3    # first month of the quarter
+def _fy_start_month() -> int:
+    from app.client import load_client
+    return load_client().fy_start_month
+
+
+def _fy_quarter(d: date, offset: int = 0, start_month: int | None = None) -> tuple[date, date]:
+    """Financial-year quarter containing d (Q1 starts in the client's FY start month; April by default).
+    offset=-1 is the quarter before."""
+    start_month = start_month or _fy_start_month()
+    months = d.year * 12 + (d.month - 1)                       # months since year 0
+    first = months - (d.month - start_month) % 3 + offset * 3   # first month of the quarter
     start_year, start_month = divmod(first, 12)
     end_year, end_month = divmod(first + 2, 12)
     return date(start_year, start_month + 1, 1), _month(end_year, end_month + 1)[1]
@@ -122,10 +130,13 @@ def resolve_period(text: str, report_date: date) -> dict[str, str]:
     year = int(year_match.group(1)) if year_match else None
     q = re.search(r"\bq([1-4])\b", t)
     if q:
-        # "Q1 2024" = Q1 of FY 2024-25 (April-June 2024); without a year, the report date's FY.
-        fy_start_year = year if year else (rd.year if rd.month >= 4 else rd.year - 1)
-        start, end = _fy_quarter(date(fy_start_year, 4, 1), int(q.group(1)) - 1)
-        return out(start, end, f"Q{q.group(1)} FY {fy_start_year}-{str(fy_start_year + 1)[2:]}")
+        # "Q1 2024" = Q1 of FY 2024-25 (April-June 2024 for an April year); without a year, the report
+        # date's FY. A January financial year is just the calendar year.
+        fy_month = _fy_start_month()
+        fy_start_year = year if year else (rd.year if rd.month >= fy_month else rd.year - 1)
+        start, end = _fy_quarter(date(fy_start_year, fy_month, 1), int(q.group(1)) - 1, fy_month)
+        fy_label = str(fy_start_year) if fy_month == 1 else f"{fy_start_year}-{str(fy_start_year + 1)[2:]}"
+        return out(start, end, f"Q{q.group(1)} FY {fy_label}")
     for name, number in MONTHS.items():
         if re.search(rf"\b{name}\b", t) and not (name == "may" and re.search(r"\bmay (i|we|you)\b", t)):
             y = year or rd.year
@@ -251,12 +262,17 @@ def plan_sql_with_llm(question: str, period: dict[str, str], llm, previous_sql: 
             "explanation": plan.explanation}
 
 
-def plan_mis_report(report_date: date, text: str = "") -> dict[str, Any]:
-    """The MIS report covers the 7 days ending on the report date (DESIGN.md section 8), unless the
-    request names a period ("monthly MIS report for November")."""
+def plan_mis_report(report_date: date, text: str = "", frequency: str | None = None) -> dict[str, Any]:
+    """The MIS report covers the 7 days ending on the report date (DESIGN.md section 8), or the report
+    date's month for a client with mis_frequency: monthly (Day 17), unless the request names a period
+    ("monthly MIS report for November")."""
+    if frequency is None:
+        from app.client import load_client
+        frequency = load_client().reporting.mis_frequency
     asked = resolve_period(text, report_date)
     no_period_words = asked == resolve_period("", report_date)
-    period = resolve_period("this week", report_date) if no_period_words else asked
+    default = "this month" if frequency == "monthly" else "this week"
+    period = resolve_period(default, report_date) if no_period_words else asked
     return {"kind": "mis", "intent": "weekly_mis", "period": period, "top_n": 5, "rank_by": "revenue"}
 
 

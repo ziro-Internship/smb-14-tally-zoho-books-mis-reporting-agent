@@ -14,6 +14,7 @@ def _no_real_tracing(monkeypatch):
     from app import tracing
 
     monkeypatch.setenv("MIS_TRACING", "off")
+    monkeypatch.delenv("MIS_CLIENT_CONFIG", raising=False)   # Day 17: tests use the default client unless they say
     tracing.reset()
     yield
     tracing.reset()

@@ -21,6 +21,7 @@ import re
 import sqlite3
 import threading
 import time
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -154,16 +155,23 @@ def _authorizer(action: int, arg1, arg2, _db, _trigger) -> int:
 def load_database(data_dir: Path | str = DATA_DIR) -> sqlite3.Connection:
     """Build an in-memory, read-only SQLite copy of the four CSV tables in `data_dir`."""
     data_dir = Path(data_dir)
-    conn = sqlite3.connect(":memory:", check_same_thread=False)
-    for table, columns in TABLES.items():
+    tables = {}
+    for table in TABLES:
         path = data_dir / f"{table}.csv"
         if not path.exists():
-            conn.close()
             raise FileNotFoundError(f"{table}.csv not found. Run: python scripts/generate_data.py --rows 200")
+        with open(path, newline="", encoding="utf-8") as f:  # read-only: the CSV is never written
+            tables[table] = list(csv.DictReader(f))
+    return database_from_tables(tables)
+
+
+def database_from_tables(tables: dict[str, list[dict[str, Any]]]) -> sqlite3.Connection:
+    """Day 17: the same read-only database from rows already read (CSV files or a Tally import)."""
+    conn = sqlite3.connect(":memory:", check_same_thread=False)
+    for table, columns in TABLES.items():
         names = [name for name, _ in columns]
         conn.execute(f"CREATE TABLE {table} ({', '.join(f'{n} {t}' for n, t in columns)})")
-        with open(path, newline="", encoding="utf-8") as f:  # read-only: the CSV is never written
-            rows = [[row.get(n) or None for n in names] for row in csv.DictReader(f)]
+        rows = [[_cell(row.get(n)) for n in names] for row in tables.get(table, [])]
         conn.executemany(f"INSERT INTO {table} VALUES ({', '.join('?' for _ in names)})", rows)
     conn.commit()
     conn.execute("PRAGMA query_only = ON")   # the database refuses all writes from here on
@@ -171,15 +179,25 @@ def load_database(data_dir: Path | str = DATA_DIR) -> sqlite3.Connection:
     return conn
 
 
-_default_conn: sqlite3.Connection | None = None
+def _cell(value: Any) -> Any:
+    if value is None or value == "":
+        return None
+    return str(value) if isinstance(value, Decimal) else value
+
+
+_connections: dict[tuple, sqlite3.Connection] = {}
 _lock = threading.Lock()
 
 
 def _get_default_connection() -> sqlite3.Connection:
-    global _default_conn
-    if _default_conn is None:
-        _default_conn = load_database(DATA_DIR)
-    return _default_conn
+    """The active client's books (Day 17: the client profile names them; one database per client)."""
+    from app.client import load_books, load_client
+
+    config = load_client()
+    key = (config.client_id, config.data.source, str(config.data_path.resolve()))
+    if key not in _connections:
+        _connections[key] = database_from_tables(load_books(config).tables)
+    return _connections[key]
 
 
 # ---------------------------------------------------------------- running a query

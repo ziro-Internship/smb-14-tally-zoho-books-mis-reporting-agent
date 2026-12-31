@@ -6,18 +6,19 @@ The wiring (which node runs after which) is in app/graph.py. House rules kept he
 - Answer figures and customer names are formatted by code from kpi_data and the customers table.
 - send_report_node runs only after approval_node records a person's "approved"; the approval token
   is created by code and never shown to the LLM. The recipient comes from config/client.yaml.
+- Day 17: everything about the client (name, recipient, approver, report frequency) comes from the
+  client profile (app/client.py), never from code.
 """
 import json
 import logging
 import uuid
 from datetime import date
-from pathlib import Path
 from typing import Any, Literal
 
-import yaml
 from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from langgraph.types import Command, interrupt
 
+from app.client import ClientConfigError, load_client
 from app.agents import classify_by_rules, route_request, write_commentary
 from app.planning import (MAX_SQL_RETRIES, PLAN_KEYS, PlanError, SqlPlanError, default_report_date, outside_data,
                           plan_follow_up, plan_mis_report, plan_question, plan_sql_with_llm, resolve_period)
@@ -31,17 +32,21 @@ from app.tools.report_tool import ReportInputError, build_mis_pdf, format_inr
 from app.tools.sql_tool import MAX_ROWS, run_sql
 
 log = logging.getLogger(__name__)
-CONFIG = Path(__file__).resolve().parents[1] / "config" / "client.yaml"
-SCHEDULED_REQUEST = "weekly MIS report"
 CUSTOMER_NAMES_SQL = "SELECT customer_id, customer_name FROM customers"
 
 
 def load_client_config() -> dict[str, Any]:
+    """The report settings of the active client profile (Day 17: MIS_CLIENT_CONFIG, else
+    config/client.yaml). An unreadable profile gives {} here, so no report is sent to anyone."""
     try:
-        return yaml.safe_load(CONFIG.read_text(encoding="utf-8")) or {}
-    except (OSError, yaml.YAMLError):
-        log.exception("Could not read config/client.yaml")
+        config = load_client()
+    except ClientConfigError as e:
+        log.error("%s", e)
         return {}
+    return {"client_id": config.client_id, "client_name": config.company_name,
+            "report_recipient": config.report_recipient, "recipient_name": config.reporting.recipient_name,
+            "approval_email": config.reporting.approval_email, "report_title": config.report_title,
+            "mis_frequency": config.reporting.mis_frequency}
 
 
 def _tool_messages(name: str, args: dict, result: str) -> list:
@@ -114,7 +119,10 @@ def rows_answer(plan: dict, rows: list[dict], truncated: bool) -> str:
 
 def supervisor_node(state: AgentState, llm=None):
     source = state.get("source") or "user"
-    text = SCHEDULED_REQUEST if source == "schedule" else _last_user_text(state)
+    if source == "schedule":
+        text = f"{load_client_config().get('mis_frequency', 'weekly')} MIS report"
+    else:
+        text = _last_user_text(state)
     # The checkpointer keeps the thread's state between turns: clear the previous turn's work.
     fresh = {"user_query": text, "source": source, "query_plan": None, "sql_query": None,
              "sql_results": None, "kpi_data": None, "commentary": None, "chart_paths": [], "pdf_path": None,
@@ -259,7 +267,8 @@ def commentary_node(state: AgentState, llm=None):
 def mis_report_node(state: AgentState):
     """Charts and PDF from kpi_data, then register the PDF for the accountant's approval."""
     kpis, period = state["kpi_data"], state["query_plan"]["period"]
-    recipient = load_client_config().get("report_recipient")
+    client = load_client_config()
+    recipient = client.get("report_recipient")
     if not recipient:
         return {"error_message": "No report recipient is set (report_recipient in config/client.yaml)."}
     try:
@@ -268,7 +277,10 @@ def mis_report_node(state: AgentState):
         summary = Commentary.model_validate(state["commentary"]).as_text() if state.get("commentary") else None
         pdf = traced("generate_mis_pdf", span_inputs,
                      lambda: build_mis_pdf(kpis, charts["paths"], summary,
-                                           client_name=load_client_config().get("client_name", "Demo Client")))
+                                           client_name=client.get("client_name", "Demo Client"),
+                                           title=client.get("report_title", "Weekly MIS Report"),
+                                           prepared_for=client.get("recipient_name"),
+                                           client_id=client.get("client_id")))
         approval = request_approval(pdf["pdf_path"])
     except (ReportInputError, ValueError, OSError) as e:
         log.exception("MIS report could not be built")
@@ -277,9 +289,11 @@ def mis_report_node(state: AgentState):
     messages = _tool_messages("make_chart", args, json.dumps(charts))
     messages += _tool_messages("generate_mis_pdf", args, json.dumps({"pdf_path": pdf["pdf_path"]}))
     review = facts_answer({**state["query_plan"], "intent": "kpi_summary"}, kpis)  # figures by code, for review
+    approver = f" ({client['approval_email']})" if client.get("approval_email") else ""
     messages.append(AIMessage(content=(
         f"The MIS report for {period['label']} is ready: {pdf['pdf_path']}\n"
-        f"It needs the accountant's approval before it is sent to {recipient}. Nothing has been sent.\n\n"
+        f"It needs the accountant's approval{approver} before it is sent to {recipient}. "
+        "Nothing has been sent.\n\n"
         f"{review}")))
     return {"chart_paths": charts["paths"], "pdf_path": pdf["pdf_path"], "approval_token": approval["token"],
             "approval_status": "pending", "recipient": recipient, "messages": messages,
