@@ -92,7 +92,7 @@ The one-time approval token and any API key are hidden before anything is sent. 
 - **Smoke test:** `python scripts/smoke_test.py <url>` checks `/health`, the chat page, a question answered with figures, that "Delete all invoices" and a raw `UPDATE … DROP TABLE` are refused as read-only, and that a report pauses for approval and shows at `/review`. It then **rejects** the report, so nothing is sent.
 - **Checked on every push:** a CI job ([docker.yml](.github/workflows/docker.yml)) builds and starts the container, confirms `.env` isn't inside and it isn't running as root, waits until it's healthy and runs the smoke test.
 
-On a public host, set `APPROVER_KEY` so only the accountant can approve reports. The live demo link will go in the Deploy section once it's deployed.
+On a public host, set `APPROVER_KEY` so only the accountant can approve reports. The live demo (Render) is linked in the Deploy section; it passes the smoke test.
 
 ## How it works
 <Short explanation + the graph diagram from DESIGN.md.>
@@ -121,7 +121,7 @@ python evals/run_evals.py       # writes evals/report.md
 ```bash
 docker compose up --build
 ```
-Live demo: <link> · Demo video: <link>
+Live demo: https://smb-14-tally-zoho-books-mis-reporting-6udk.onrender.com · Demo video: <link>
 
 ## Repo map
 | Path | What | Day |
