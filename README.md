@@ -82,7 +82,7 @@ Run `python evals/run_evals.py`. **All 30 pass (100%, target ≥ 90%)**, and swi
 - **SQL retries:** a failed query shows as the SQL step running again, with the error and retry count.
 - **Approval pauses:** a report waiting for approval ends its trace cleanly, not as an error; approving or rejecting continues in the same session.
 
-The one-time approval token and any API key are hidden before anything is sent. If Langfuse is down or misconfigured, the agent keeps working and only logs a warning. Tests never send traces. 11 tests in [tests/test_tracing.py](tests/test_tracing.py) use a fake Langfuse; the full suite has 381 passing tests.
+The one-time approval token and any API key are hidden before anything is sent. If Langfuse is down or misconfigured, the agent keeps working and only logs a warning. Tests never send traces. 11 tests in [tests/test_tracing.py](tests/test_tracing.py) use a fake Langfuse; the full suite had 381 passing tests at the end of Day 15.
 
 **Runs in a container (Day 16):** `docker compose up --build`, then open http://localhost:8000/. The [Dockerfile](Dockerfile) and [docker-compose.yml](docker-compose.yml) are the mentor's, extended:
 
@@ -93,6 +93,23 @@ The one-time approval token and any API key are hidden before anything is sent. 
 - **Checked on every push:** a CI job ([docker.yml](.github/workflows/docker.yml)) builds and starts the container, confirms `.env` isn't inside and it isn't running as root, waits until it's healthy and runs the smoke test.
 
 On a public host, set `APPROVER_KEY` so only the accountant can approve reports. The live demo (Render) is linked in the Deploy section; it passes the smoke test.
+
+**Any client, no code changes (Day 17):** everything about a business lives in its profile, a YAML file in [config/](config/) ([app/client.py](app/client.py)); keys stay in `.env`. Point `MIS_CLIENT_CONFIG` at another profile to switch clients. A profile sets:
+
+- the company name, who receives the report and who approves it;
+- when the financial year starts (what "Q1" means) and whether the MIS report is weekly or monthly;
+- where the books are: CSV files, or a folder of Tally XML exports;
+- the client's own Tally ledger names for sales, GST, cash and bank. An invoice with no mapped sales ledger is skipped with the reason, and any other ledger on it is reported, not counted.
+
+`python scripts/check_client.py <profile>` checks a new client before going live: what was imported, the dates covered, anything skipped or unmapped, and the latest month's sales.
+
+**Swap test:** a second synthetic client, Beta ([config/client_beta.yaml](config/client_beta.yaml)), is a services firm with monthly reports, its own ledger names and Tally exports for April–September 2026. It runs on the same code. 26 tests in [tests/test_client_swap.py](tests/test_client_swap.py) check that:
+
+- Beta's sales and GST match its own ledgers in the XML, to the paisa;
+- its PDF has Beta's name, title and dates, and nothing from Alpha;
+- no client's name, email or ledger is written in the code.
+
+Setup steps for an accountant or IT admin are in [ADOPTION.md](ADOPTION.md). The full suite has 413 passing tests.
 
 ## How it works
 <Short explanation + the graph diagram from DESIGN.md.>
