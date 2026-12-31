@@ -84,6 +84,16 @@ Run `python evals/run_evals.py`. **All 30 pass (100%, target ≥ 90%)**, and swi
 
 The one-time approval token and any API key are hidden before anything is sent. If Langfuse is down or misconfigured, the agent keeps working and only logs a warning. Tests never send traces. 11 tests in [tests/test_tracing.py](tests/test_tracing.py) use a fake Langfuse; the full suite has 381 passing tests.
 
+**Runs in a container (Day 16):** `docker compose up --build`, then open http://localhost:8000/. The [Dockerfile](Dockerfile) and [docker-compose.yml](docker-compose.yml) are the mentor's, extended:
+
+- **No secrets in the image:** [.dockerignore](.dockerignore) keeps `.env`, `.venv` and `outputs/` out. Keys are read from `.env` (or a host's secret settings) when the container starts; without them it runs the offline model with tracing off.
+- **Safer to run:** the app runs as a non-root user that can write only to `outputs/`, `config/` is mounted read-only, and Docker checks `/health`.
+- **Ready for a host:** it listens on the `$PORT` that Render, Railway or Fly.io set (8000 otherwise). No system libraries or database server are needed: PDFs use ReportLab and the books are an in-memory, read-only SQLite.
+- **Smoke test:** `python scripts/smoke_test.py <url>` checks `/health`, the chat page, a question answered with figures, that "Delete all invoices" and a raw `UPDATE … DROP TABLE` are refused as read-only, and that a report pauses for approval and shows at `/review`. It then **rejects** the report, so nothing is sent.
+- **Checked on every push:** a CI job ([docker.yml](.github/workflows/docker.yml)) builds and starts the container, confirms `.env` isn't inside and it isn't running as root, waits until it's healthy and runs the smoke test.
+
+On a public host, set `APPROVER_KEY` so only the accountant can approve reports. The live demo link will go in the Deploy section once it's deployed.
+
 ## How it works
 <Short explanation + the graph diagram from DESIGN.md.>
 
