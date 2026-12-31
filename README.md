@@ -74,7 +74,15 @@ Each agent gets only the tools it needs, and **no agent can call `send_report`**
 - for reports: that it pauses, and what approving, rejecting or resuming without a decision does;
 - that nothing crashes and the invoice data is never changed.
 
-Run `python evals/run_evals.py`. **All 30 pass (100%, target ≥ 90%)**, and switching off a safeguard on purpose makes the matching cases fail. Results, method and known limits are in [EVALS.md](EVALS.md). The full suite has 370 passing tests.
+Run `python evals/run_evals.py`. **All 30 pass (100%, target ≥ 90%)**, and switching off a safeguard on purpose makes the matching cases fail. Results, method and known limits are in [EVALS.md](EVALS.md). The full suite had 370 passing tests at the end of Day 14.
+
+**Tracing with Langfuse (Day 15):** every run can be traced in Langfuse, showing each step, tool call, timing and (with a paid model) LLM token counts. It switches on by itself when `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set in `.env`, and stays off without them (or with `MIS_TRACING=off`). The setup is in [app/tracing.py](app/tracing.py); `/chat`, `/approve`, the CLI and the evals all use it. Each conversation is one Langfuse **session** (its `thread_id`). A trace shows:
+
+- **Tools apart from the AI:** each graph node, each `run_sql` query with its SQL, and separate `compute_kpis`, `make_chart` and `generate_mis_pdf` steps, all before the commentary is written.
+- **SQL retries:** a failed query shows as the SQL step running again, with the error and retry count.
+- **Approval pauses:** a report waiting for approval ends its trace cleanly, not as an error; approving or rejecting continues in the same session.
+
+The one-time approval token and any API key are hidden before anything is sent. If Langfuse is down or misconfigured, the agent keeps working and only logs a warning. Tests never send traces. 11 tests in [tests/test_tracing.py](tests/test_tracing.py) use a fake Langfuse; the full suite has 381 passing tests.
 
 ## How it works
 <Short explanation + the graph diagram from DESIGN.md.>
