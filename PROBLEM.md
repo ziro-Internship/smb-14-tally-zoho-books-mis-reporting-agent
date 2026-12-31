@@ -59,15 +59,25 @@ Targets for the internship demo, measured on synthetic data. "Today" figures are
 | Real company records in the repo | n/a | **0** (synthetic data only) |
 | Questions about missing data answered with a guess | n/a | **0**: the agent says what is missing instead (story 6) |
 
-## Progress against the stories (updated Day 6)
+## Progress against the stories (updated Day 15)
 
-| Story | What exists now | Still needed |
-|---|---|---|
-| 1. Margin by customer | Synthetic data with cost prices (Day 4); `run_sql` reads revenue and cost per customer (Day 6) | `compute_kpis` for margin (Day 7), SQL Agent and answer (Days 8–11) |
-| 2. Overdue receivables | Invoices, due dates and payments in the data; `run_sql` can fetch them | Ageing buckets in `compute_kpis` (Day 7), Q&A flow |
-| 3. Weekly MIS | Data, design and approval gate in [DESIGN.md](DESIGN.md); `run_sql` for the report queries | `compute_kpis`, `make_chart`, `generate_mis_pdf`, `send_report`, scheduler and approval flow |
-| 4. Monthly MIS pack | Same as story 3 | Same as story 3, with monthly periods |
-| 5. Expense anomalies | Not started | Expense data does not exist yet ([DATA_CARD.md](DATA_CARD.md) section 10) |
-| 6. Missing or unclear data | `run_sql` returns zero rows (never invented ones) for a period or customer with no data, and a safe error for a bad query | The agent turning that into a plain "no data" answer (Days 8–11) |
+Status on the synthetic data, with the offline model (rules and templates, no API key). ✅ done · 🟡 partly · ❌ not yet.
 
-`run_sql` is read-only and tested (34 tests in `tests/test_sql_tool.py`), so the agent cannot change the books. It only fetches rows; every KPI above is still to be calculated by `compute_kpis`, in line with the house rule.
+| Story | Status | What works now | Still needed |
+|---|---|---|---|
+| 1. Margin by customer | ✅ | "Show me the top 5 customers by gross margin." (or "…this quarter", "…in Q2") ranks customers by margin in ₹ with margin % beside each, using real customer names (Day 9). Follow-ups like "what about last month?" work in the same conversation (Day 10). One customer can be asked about by ID or full name ("How much does C022 owe?", "gross margin percentage for Chahal Enterprises"), with figures calculated on that customer's invoices only (Day 14). | Nothing for the story itself. |
+| 2. Overdue receivables | ❌ | Total receivables and DSO for any period, and per customer (Day 14). Asked about overdue or 60+ days, the agent says ageing isn't built yet instead of guessing. | Ageing buckets in `compute_kpis` and a per-customer overdue answer. |
+| 3. Weekly MIS | 🟡 | Sales, gross margin, GST, receivables, DSO and top customers for the week, with charts and checked commentary, in a PDF. **The accountant must approve that exact PDF before anything is sent** (Day 11): the graph stops before sending, and only a recorded "approve" sends it. The web chat shows the figures and the PDF with **Approve and send** / **Reject** buttons, and `APPROVER_KEY` can limit who approves (Day 12). A scheduled run (`source = "schedule"`) builds the same report. | Week-on-week comparison, receivables ageing, cash shown as "not available" (it is currently left out of the PDF), sending the rejected report back for revision with comments, the Monday 9 AM trigger, and real email/WhatsApp (delivery is simulated). |
+| 4. Monthly MIS pack | 🟡 | "Monthly MIS report for November" builds the same PDF for the month, through the same approval. Every number in the commentary is checked against the tool results (Days 8 and 11). | Explaining what changed (needs period comparison) and linking each KPI to its source records. |
+| 5. Expense anomalies | ❌ | Not started; asked about expenses, the agent says the data doesn't exist. | Expense data ([DATA_CARD.md](DATA_CARD.md) section 10), then the anomaly check. |
+| 6. Missing or unclear data | ✅ | Vague questions get a clarifying question; data that doesn't exist (expenses, bank, payroll) and requests to change records or skip approval are refused; follow-ups with no earlier question ask instead of guessing; an AI draft with an unsupported number is replaced before anyone sees it. **The Day 11 gaps are fixed:** a period outside the books ("revenue in 2024", "January 2026") gets "There is no data for …" with the dates the books cover, and no report is built for it; a period with no sales shows margin % and DSO as "not available", not 0 (Day 13); a customer that doesn't exist ("C999") gets "There is no customer C999 in the books", and a name matching several customers gets a question back (Day 14). A failed AI-written query is retried at most twice, then the agent says it couldn't answer (Day 13). | Real Tally / Zoho data: read-only importers exist and skip bad records with a reason (Day 13), but aren't connected to the agent yet. |
+
+**House rule, as built:** the AI never calculates. Figures come only from `compute_kpis` (Python, exact decimals) on rows from read-only SQL; answer figures are written by code; the commentary prompt forbids maths and every draft is checked (Day 11). `run_sql` refuses anything but one read-only `SELECT` on the four tables and checks its parameters, and the database itself refuses writes, so the agent cannot change the books.
+
+**Success measures so far:**
+
+- **Tests:** 381 automated tests pass.
+- **Evals (Day 14):** all 30 scripted conversations in `evals/` pass (100%, against a ≥ 90% target). Routing, tool choice, figures, SQL safety and approval pauses are each 100%, with 0 crashes. Details in [EVALS.md](EVALS.md).
+- **No guessing:** questions about missing data answered with a guess: **0** in the evals (story 6).
+- **Real data:** 0 real company records (synthetic data only).
+- **Speed:** an answer takes about 0.27 s on average with the offline model, well under the 1-minute target. With a paid model, Langfuse tracing (Day 15) records the time and tokens of every step once its keys are set; the "report by Monday 9 AM" target needs the scheduler and a real deployment.
