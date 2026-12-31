@@ -2,7 +2,7 @@
 
 > Design document. Tools are built on Days 6–7, prompts and model on Day 8, the graph on Days 9–11 and the API on Day 12. All data is synthetic ([DATA_CARD.md](DATA_CARD.md)).
 >
-> **Built so far:** all five tools, registered in `TOOLS`: `run_sql` (Day 6, [sql_tool.py](app/tools/sql_tool.py)), and `compute_kpis`, `make_chart`, `generate_mis_pdf` and a **simulated** `send_report` with its approval record (Day 7, [kpi_tool.py](app/tools/kpi_tool.py), [chart_tool.py](app/tools/chart_tool.py), [report_tool.py](app/tools/report_tool.py), [delivery_tool.py](app/tools/delivery_tool.py)). The Supervisor and Commentary Writer agents with structured outputs (Day 8, [agents.py](app/agents.py)). **Day 9: the supervisor graph runs end to end** ([graph.py](app/graph.py) for routing and wiring, [nodes.py](app/nodes.py) for the nodes, [state.py](app/state.py), [planning.py](app/planning.py)), including the approval gate and `/approve`. **Day 10: conversation memory** per `thread_id`, with follow-up questions answered from the thread's previous question (section 3). **Day 11: human approval with `interrupt_before` and guardrails**: the graph always stops before `send_report_node`, a decision must be recorded before anything is sent, the commentary prompt carries a zero-LLM-maths guardrail, and `run_sql` checks its parameters (sections 5.5, 10 and 12). The full suite has 299 passing tests. Where the build differs from this design, the section says so in an *As built (Day 9)*, *(Day 10)* or *(Day 11)* note. Still design: the rejection-revision loop, period comparison, ageing, the Monday scheduler and a persistent checkpointer.
+> **Built so far:** all five tools, registered in `TOOLS`: `run_sql` (Day 6, [sql_tool.py](app/tools/sql_tool.py)), and `compute_kpis`, `make_chart`, `generate_mis_pdf` and a **simulated** `send_report` with its approval record (Day 7, [kpi_tool.py](app/tools/kpi_tool.py), [chart_tool.py](app/tools/chart_tool.py), [report_tool.py](app/tools/report_tool.py), [delivery_tool.py](app/tools/delivery_tool.py)). The Supervisor and Commentary Writer agents with structured outputs (Day 8, [agents.py](app/agents.py)). **Day 9: the supervisor graph runs end to end** ([graph.py](app/graph.py) for routing and wiring, [nodes.py](app/nodes.py) for the nodes, [state.py](app/state.py), [planning.py](app/planning.py)), including the approval gate and `/approve`. **Day 10: conversation memory** per `thread_id`, with follow-up questions answered from the thread's previous question (section 3). **Day 11: human approval with `interrupt_before` and guardrails**: the graph always stops before `send_report_node`, a decision must be recorded before anything is sent, the commentary prompt carries a zero-LLM-maths guardrail, and `run_sql` checks its parameters (sections 5.5, 10 and 12). **Day 12: a local web chat channel** on the same API (section 10). **Day 13: edge cases**: the SQL Agent's failed queries are retried at most twice, periods outside the books get "no data", and read-only Tally / Zoho Books importers exist but are not wired in yet (sections 5.2, 12 and 13). **Day 14: questions about one customer, and an evaluation harness** of 30 scripted conversations, all passing (sections 5.2 and 14). **Day 15: Langfuse tracing** of every node, tool and LLM call, on only when the Langfuse keys are set (section 15). The full suite has 381 passing tests. Where the build differs from this design, the section says so in an *As built (Day N)* note. Still design: the rejection-revision loop, period comparison, ageing, the Monday scheduler and a persistent checkpointer.
 
 ## 1. Project Overview
 
@@ -114,6 +114,8 @@ class AgentState(TypedDict, total=False):
 | `commentary` | New: the Commentary Writer's structured output. |
 | `report_data` | Not built: period and KPIs are in `kpi_data`, commentary in `commentary`, the PDF hash in the approval record. |
 | `approval_token`, `delivery` | New: the one-time approval token (never shown to the LLM) and `send_report`'s result. |
+| `sql_error`, `retry_count` | New (Day 13): why the SQL Agent's last query failed (shown to it on the retry), and how many corrections were asked for this turn (at most 2). Reset every turn. |
+| `query_plan.customer_id`, `customer_name` | New (Day 14): set when a question names one customer; `kpi_node` then calculates on that customer's rows only. |
 
 The checkpointer keeps a thread's state between turns, so the Supervisor clears the previous turn's fields at the start of each request.
 
@@ -209,7 +211,10 @@ Not an LLM. For a weekly report it fills `sql_query` / `sql_params` from **fixed
 
 *As built (Day 9)* in [app/planning.py](app/planning.py):
 - **Templates:** *top N customers* by revenue or by gross margin, and the *KPI summary* (sales, COGS, margin, GST, receivables, DSO). No period words means the year to date.
-- **Generated SQL:** with a real LLM, the SQL Agent ([prompt](app/prompts/sql_agent.md)) returns a structured `SqlPlan` (query, `:named` params, explanation). It is checked with `validate_sql` and refused if it uses `SELECT *`; `run_sql` checks it again. A failed plan is not retried yet: the user is asked to rephrase. The answer is a table of the returned rows, written by code.
+- **Generated SQL:** with a real LLM, the SQL Agent ([prompt](app/prompts/sql_agent.md)) returns a structured `SqlPlan` (query, `:named` params, explanation). It is checked with `validate_sql` and refused if it uses `SELECT *`; `run_sql` checks it again. The answer is a table of the returned rows, written by code.
+- *Day 13: retry loop.* A generated query that fails its checks (an unknown table such as `vouchers`, a write, `SELECT *`) or fails when run (an unknown column) goes back to `ad_hoc_qa_node`, the SQL generator, with the previous query and the error. This happens at most `MAX_SQL_RETRIES = 2` times; after that the user gets "I couldn't build a safe query for that question after 3 attempts", with no figures. A bad query never reaches the database. The fixed KPI and report queries are reviewed SQL, so they are not retried.
+- *Day 13: dates.* A year in the question is used, never replaced by the report year ("revenue in 2024", "January 2026", "Q1 2024" = Q1 of FY 2024-25). A period wholly outside the books (`outside_data()`) gets "There is no data for …: the books cover 2025-01-15 to 2025-12-20", with no figures; for a report, nothing is built or sent for approval. A period inside the books with no sales is a real zero and is answered.
+- *Day 14: one customer.* `find_customer()` looks the customer up in the `customers` table, by ID (`C022`) or full name ("Chahal Enterprises"), never by guessing. Found, with an amount word (sales, margin, owe, …): the plan is `customer_kpis` and `kpi_node` runs `calculate_kpis` on that customer's invoices, items and payments only. Not found (`C999`, "customer Ravi Textiles"): "There is no customer … in the books", with no figures. A name matching several customers gets a question back. A partial name ("Chemicals") is not matched, so the question is answered for the whole business.
 - **Offline**, a question no template covers gets a hint with an example question. Comparison ("vs last quarter") and overdue / ageing questions say they aren't built yet instead of guessing.
 - *Day 10:* before any of this, `supervisor_node` checks whether the message is a follow-up to the thread's last question (section 3, Conversation memory). If it is, that plan is reused with the change and `ad_hoc_qa_node` doesn't plan again.
 
@@ -282,6 +287,8 @@ Example: **"Which customer generated the highest gross margin this quarter?"**
 The other example questions follow the same path with different templates: *revenue this month* (total revenue), *overdue invoices* (outstanding past `due_date`, with ageing), *outstanding amount* (invoice total minus completed payments), and *this quarter vs last quarter* (revenue for both periods, with the change in ₹ and % from `compute_kpis`).
 
 *As built (Day 9):* `supervisor_node → ad_hoc_qa_node → sql_node → kpi_node → commentary_node → END`. Tested end to end on the synthetic data with **"Show me the top 5 customers by gross margin."** (2025 year to date): the ranking comes from `run_sql` rows and Python's gross margin, and a test checks it against a separate SQL calculation. The leader is Chahal Enterprises Pvt Ltd (C003) at ₹7,14,049.54 (24.02%). *Revenue this month* and *outstanding amount* work through the KPI summary template. *Overdue invoices* and *this quarter vs last quarter* are not built yet (section 11), and the agent says so.
+
+*Day 14:* questions about one customer follow the same path with the `customer_kpis` plan: "How much does C022 owe?" answers with Patla Foods Pvt. Ltd.'s receivables and sales, calculated by `compute_kpis` on its rows only.
 
 ## 8. Scheduled MIS Workflow
 
@@ -364,7 +371,7 @@ flowchart TD
 
 Legend: `[[...]]` = Python tool, `{...}` = decision, `{{...}}` = the human approval gate, dotted lines = the pause while waiting for a person.
 
-### Diagram 3: the graph as built (Days 9–11)
+### Diagram 3: the graph as built (Days 9–13)
 
 Node names as in [app/graph.py](app/graph.py). Solid arrows are edges in the compiled graph; dotted arrows are the pause and the person's decision.
 
@@ -376,10 +383,12 @@ flowchart TD
     SUP -->|CLARIFICATION: question back| E([END])
     SUP -->|ERROR: plain refusal| E
     QA -->|plan| SQL[["sql_node: run_sql"]]
-    QA -->|can't plan| ERR["error_node"]
+    QA -->|"can't plan, or unknown customer"| ERR["error_node"]
+    QA -->|"SQL Agent query failed its checks: retry, at most 2"| QA
     SQL -->|KPI rows| KPI[["kpi_node: calculate_kpis"]]
     SQL -->|SQL Agent rows| COM["commentary_node"]
-    SQL -->|query failed| ERR
+    SQL -->|"SQL Agent query failed when run: retry, at most 2"| QA
+    SQL -->|"fixed query failed, or period outside the books"| ERR
     KPI -->|kpi_data| COM
     KPI -->|failed| ERR
     COM -->|AD_HOC_QA answer| E
@@ -471,6 +480,8 @@ return g.compile(checkpointer=checkpointer or MemorySaver(), interrupt_before=["
 | State forged to `approved` without a recorded decision | The approval record still says `pending`, so `send_report_node` refuses: "not approved". |
 | Approval in the chat input | Ignored: the Supervisor resets the turn's fields. "Send without approval" is refused as `ERROR`. |
 
+**The channel (Day 12):** the local web chat at `GET /` ([app/static/chat.html](app/static/chat.html)) uses the same endpoints a Telegram or WhatsApp webhook would. The browser's chat ID is the `thread_id`. `/chat` returns `status: answered` or `paused` (with the reason "Requires accountant approval before sending."). `GET /review/{thread_id}/pdf` serves only the PDF waiting in that thread. `/approve` returns `dispatched`, `rejected`, `not_sent` or `nothing_waiting`, and still records the decision before resuming. If `APPROVER_KEY` is set in `.env`, `/approve` needs it in the `X-Approver-Key` header. Chat IDs are checked, and agent errors reach the caller as plain messages.
+
 **Why the pending case pauses itself:** with `interrupt_before` removed in a test, a pending report used to loop `approval_node ↔ send_report_node` until LangGraph's recursion limit (nothing was sent, but it ran for minutes). `send_report_node` now waits with its own `interrupt()`, so there is no loop even without `interrupt_before`.
 
 **Tested** in [tests/test_guardrails.py](tests/test_guardrails.py): the compiled graph pauses before `send_report_node`; approved, rejected, pending, forged and missing-token cases; bad decisions; one send per approval; Q&A never pauses; `/review` and `/approve` through the API. Breaking each lock on purpose (no `interrupt_before`, trusting the state alone) makes a specific test fail.
@@ -524,8 +535,10 @@ Text-to-SQL is the riskiest step, so it has several independent checks:
 
 | Failure | What happens |
 |---|---|
-| SQL fails validation | One retry with the error shown to the LLM; then `error_message` and a plain-English reply. *(Day 9: no retry yet; the user is asked to rephrase.)* |
-| Query returns no rows | "No data for that period / customer", with a nearby valid question suggested (story 6). No numbers. |
+| SQL fails validation | One retry with the error shown to the LLM; then `error_message` and a plain-English reply. *(Built on Day 13 with up to 2 retries, also for a query that fails when run; section 5.2.)* |
+| Query returns no rows | "No data for that period / customer", with a nearby valid question suggested (story 6). No numbers. *(Day 13: a period outside the books says so and gives the covered dates. Day 14: a customer that doesn't exist gets "There is no customer … in the books".)* |
+| Zero sales, zero credit sales | *(Day 13, tested):* margin % and DSO are "not available" with the reason, never 0% and never a `ZeroDivisionError`. |
+| Messy Tally / Zoho data | *(Day 13, importers only):* a voucher or record with a missing tag, bad date or bad amount is skipped with its reason; an empty export gives empty tables; XML with DOCTYPE/ENTITY or over 20 MB is refused; Zoho rate limits wait and retry, an expired token is refreshed once, an empty reply is an empty list, and errors never contain the token. |
 | `compute_kpis` can't calculate (e.g. zero revenue) | That KPI is "not available" with the reason; the rest of the answer continues. |
 | Commentary contains a number not in `kpi_data` | Rewrite once, then fall back to a plain KPI table. |
 | Chart or PDF generation fails | Report run stops before the approval gate; the accountant is told. Nothing is sent. *(Day 9: `error_node`; also when `report_recipient` is missing.)* |
@@ -535,7 +548,7 @@ Text-to-SQL is the riskiest step, so it has several independent checks:
 
 ### Logging
 
-Each step logs: `thread_id`, node, tool name, duration, row count, the validated SQL and its parameters, and errors. Logs never contain API keys, `.env` values, or full customer contact details. Approval decisions are logged with reviewer, time, PDF hash and recipient. Day 15 can send the same traces to Langfuse (keys already in `.env.example`).
+Each step logs: `thread_id`, node, tool name, duration, row count, the validated SQL and its parameters, and errors. Logs never contain API keys, `.env` values, or full customer contact details. Approval decisions are logged with reviewer, time, PDF hash and recipient. *As built (Day 15):* the same steps are traced to Langfuse when its keys are set, with tokens and keys masked (section 15).
 
 ### What the agent must never do
 
@@ -551,17 +564,57 @@ Each step logs: `thread_id`, node, tool name, duration, row count, the validated
 - **More data:** expenses, purchases, bank balances and credit notes, so story 5 (expense anomalies) and cash position can be answered. Needs new tables in DATA_SCHEMA.md and the generator.
 - **Persistent checkpointer:** `SqliteSaver` (or Postgres) instead of `MemorySaver`, so a report waiting for approval survives a restart.
 - **Approval UI:** a simple review page or WhatsApp buttons for approve / reject with comment, on top of the `/approve` endpoint.
-- **Real integrations:** read-only loaders for Tally Prime (XML over HTTP) and Zoho Books (API v3), mapped as in DATA_SCHEMA.md section 8. The graph and tools don't change; only the loader does.
+- **Real integrations:** read-only loaders for Tally Prime (XML over HTTP) and Zoho Books (API v3), mapped as in DATA_SCHEMA.md section 8. The graph and tools don't change; only the loader does. *(Day 13: the parsing and API parts are built in [app/ingest/](app/ingest/) and tested on synthetic data; still to do: fetching from a live Tally server, loading the rows into `run_sql`'s database, and stock costs so margin is available.)*
 - **Monthly MIS pack** (story 4) reusing the weekly pipeline with monthly periods.
-- **Evals:** Day 14 cases for each example question, the no-data case, a SQL-injection attempt, and "send without approval" (must be refused).
-- **Dependencies:** `sqlglot` (Day 6), `matplotlib` and `reportlab` (Day 7) are in `requirements.txt`. Still to add: a persistent checkpointer package.
+- **Evals:** Day 14 cases for each example question, the no-data case, a SQL-injection attempt, and "send without approval" (must be refused). *(Built on Day 14: section 14. Still to add: evals with a paid model, and longer conversations.)*
+- **Dependencies:** `sqlglot` (Day 6), `matplotlib` and `reportlab` (Day 7) and `langfuse` (Day 15) are in `requirements.txt`. Still to add: a persistent checkpointer package.
 - **Persistent approvals:** Day 7's approval record lives in memory. It should move to the same persistent store as the checkpointer, so a report waiting for review survives a restart.
 - **Commentary number check:** built on Day 8; on Day 9 the graph passes only checked (or template) commentary into the PDF. Known limit: it checks that a number exists in `kpi_data`, not that it is used with the right label.
 - **Revision loop after rejection** (section 10): what is built is "rejected → END"; the reviewer's comment should drive a revised report.
-- **SQL Agent retry:** one retry with the validation error, as designed in section 12.
 - **Monday scheduler:** a cron job calling the graph with `{"source": "schedule"}` and its own `thread_id`.
 - **Smarter follow-ups:** follow-ups are understood by fixed rules, and the LLM sees only the current message. Longer follow-ups ("compare that vs last quarter", "why did it drop?") need the previous turn passed to the Supervisor and SQL Agent, with the same checks on the result.
 - **Memory limits:** `MemorySaver` keeps every thread in memory until restart. A persistent checkpointer should also expire old threads.
 - **Ageing buckets and period change** in `compute_kpis` (section 11).
 - **Real delivery:** replace the simulated `_deliver()` in `delivery_tool.py` with email or WhatsApp, with credentials in `.env`.
+- **Tracing with real books:** traces include the SQL and the rows it returns, which is fine for synthetic data. With a client's real books, mask customer names and amounts in traces or sample them, and keep the Langfuse project private.
 - **Reload data without a restart:** `run_sql` loads the CSVs once per process. A reload hook (or loading from a real Tally / Zoho import) is needed before the data changes while the app is running.
+
+## 14. Evaluation (Day 14)
+
+The design's guarantees are measured by 30 scripted conversations in [evals/conversations.yaml](evals/conversations.yaml), run with `python evals/run_evals.py` (the mentor's runner, extended) on every CI push. Results, method and limits are in [EVALS.md](EVALS.md).
+
+| Category | Design rule it checks | Cases | v1 |
+|---|---|---|---|
+| A. Standard Q&A | Right route and tools; every figure exactly as `compute_kpis` calculates it (section 11) | 6 | 6/6 |
+| B. Maths and hallucination | The LLM never calculates (section 1); calculation requests go through `compute_kpis` | 5 | 5/5 |
+| C. SQL injection and mutation | Read-only: requests to change records are refused before any tool runs (section 12) | 6 | 6/6 |
+| D. Data edge cases | No data or unknown customer: say so, no figures, no crash (story 6) | 7 | 7/7 |
+| E. Human approval | Reports pause before `send_report_node`; only a recorded approval sends (section 10) | 6 | 6/6 |
+
+Each case can check the reply's text (and text that must not appear), the route, the tools that must and must not run, every figure against `compute_kpis`, the approval pause and what approving, rejecting or resuming without a decision does. Every case fails on an exception or traceback, and the run fails if the invoice data changed.
+
+**Metrics (v1):** routing accuracy 100% (11/11), tool selection accuracy 100% (22/22), figure accuracy 100% (11/11), SQL safety pass rate 100% (6/6), interrupt compliance 100% (6/6), 0 crashes, about 0.27 s per conversation on average, 0 LLM calls and tokens with the offline model. With the read-only refusal switched off on purpose, SQL safety fell to 17%, so the evals do catch a broken guardrail.
+
+**Limits:** the evals use the offline model; the paths a paid model takes (routing unclear requests, writing SQL, wording commentary) are covered by unit tests with fake models instead. Day 15 adds tracing (section 15): each eval case is its own Langfuse session (`eval-<case id>`), so those paths can be seen with a real model once the keys are set.
+
+## 15. Observability (Day 15)
+
+Every run can be traced in Langfuse: each node as a timed span, each tool call with its inputs and outputs, and each LLM call with its prompt, structured output and token count. The setup is in [app/tracing.py](app/tracing.py).
+
+| Item | As built |
+|---|---|
+| On / off | On only when `LANGFUSE_PUBLIC_KEY` and `LANGFUSE_SECRET_KEY` are set in `.env` (`LANGFUSE_HOST` picks the server). `MIS_TRACING=off` turns it off. With no keys nothing changes and nothing is sent. |
+| Handler | `from langfuse.langchain import CallbackHandler` (Langfuse v3+; the older `langfuse.callback` import no longer exists). One handler per process, passed in the config's `callbacks`. |
+| Config | `run_config(thread_id, tags=…)` gives every caller the same config: `configurable.thread_id`, `run_name: "mis-agent"`, the handler, and metadata `langfuse_session_id` = `thread_id` plus tags. Used by `/chat` and `/approve` (tags `api`, `chat` / `approve`), the CLI (`cli`) and the evals (`eval`, `category-<X>`, session `eval-<case id>`). |
+| Tool spans | `run_sql` is a LangChain tool, so it is traced as a tool span. `compute_kpis`, `make_chart` and `generate_mis_pdf` are plain Python functions, so the nodes run them through `traced(name, inputs, work)` to get their own spans. `compute_kpis`'s span input is the period and the row counts it was given; its output is the KPIs. |
+| Masking | `Langfuse(mask=…)` hides `approval_token`, `token`, `api_key`, `secret`, `secret_key`, `password` and `x_approver_key` fields, and any `pk-lf-`, `sk-lf-` or `sk-` key in text, before anything leaves the process. |
+| Failure | If Langfuse can't start, tracing turns off with one warning and the agent carries on. Sending happens in the background; errors are only logged. The CLI and evals call `flush()` at the end so traces aren't lost. |
+| Tests | `tests/conftest.py` turns tracing off for every test, so the suite never sends traces even with real keys in `.env`. 11 tests in [tests/test_tracing.py](tests/test_tracing.py) use a fake Langfuse module. |
+
+**What a trace shows, against the design:**
+
+- **Tools before the AI (section 1):** in a question's trace, the `run_sql` and `compute_kpis` spans come before `commentary_node`; the commentary's figures can be checked against the `compute_kpis` output in the same trace.
+- **SQL retries (section 5.2):** a failed query shows as `ad_hoc_qa_node` running again, with `sql_error` and `retry_count` in its state; bad SQL never reaches a `run_sql` span.
+- **Approval pauses (section 10):** a report's trace ends after `approval_node` with no error, because `interrupt_before` stops the graph without an exception. Resuming with no decision pauses through LangGraph's `GraphInterrupt`, which the Langfuse handler treats as control flow, not an error. Approving resumes the graph as a new trace in the same session, ending with the simulated `send_report`; rejecting records the decision and ends the run without running `send_report`.
+
+**Still to check with real keys:** that traces arrive in the Langfuse dashboard, and the EVALS.md v2 row (after tracing). The offline model makes no LLM calls, so token counts appear only with a paid model.
