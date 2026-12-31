@@ -23,6 +23,7 @@ from app.planning import (MAX_SQL_RETRIES, PLAN_KEYS, PlanError, SqlPlanError, d
                           plan_follow_up, plan_mis_report, plan_question, plan_sql_with_llm, resolve_period)
 from app.schemas import Commentary, TaskType
 from app.state import AgentState
+from app.tracing import traced
 from app.tools.chart_tool import charts_for_kpis
 from app.tools.delivery_tool import approval_status, request_approval, send_report
 from app.tools.kpi_tool import KPIInputError, calculate_kpis, kpi_queries, to_json
@@ -219,8 +220,12 @@ def kpi_node(state: AgentState):
         payments = [r for r in payments if r["invoice_id"] in ids]
         args["customer_id"] = plan["customer_id"]
     try:
-        kpis = json.loads(to_json(calculate_kpis(invoices, items, payments,
-                                                 **{k: v for k, v in args.items() if k != "customer_id"})))
+        # Day 15: a "compute_kpis" span in the trace shows Python did the maths, on how many rows.
+        calc_args = {k: v for k, v in args.items() if k != "customer_id"}
+        span_inputs = {**args, "rows": {"invoices": len(invoices), "invoice_items": len(items),
+                                        "payments": len(payments)}}
+        kpis = json.loads(to_json(traced("compute_kpis", span_inputs,
+                                         lambda: calculate_kpis(invoices, items, payments, **calc_args))))
     except KPIInputError as e:
         return {"error_message": f"The figures could not be calculated: {e}"}
     names = {r["customer_id"]: r["customer_name"] for r in rows.get("customers", [])}
@@ -258,10 +263,12 @@ def mis_report_node(state: AgentState):
     if not recipient:
         return {"error_message": "No report recipient is set (report_recipient in config/client.yaml)."}
     try:
-        charts = charts_for_kpis(kpis)
+        span_inputs = {"period_start": period["start"], "period_end": period["end"]}
+        charts = traced("make_chart", span_inputs, lambda: charts_for_kpis(kpis))
         summary = Commentary.model_validate(state["commentary"]).as_text() if state.get("commentary") else None
-        pdf = build_mis_pdf(kpis, charts["paths"], summary,
-                            client_name=load_client_config().get("client_name", "Demo Client"))
+        pdf = traced("generate_mis_pdf", span_inputs,
+                     lambda: build_mis_pdf(kpis, charts["paths"], summary,
+                                           client_name=load_client_config().get("client_name", "Demo Client")))
         approval = request_approval(pdf["pdf_path"])
     except (ReportInputError, ValueError, OSError) as e:
         log.exception("MIS report could not be built")

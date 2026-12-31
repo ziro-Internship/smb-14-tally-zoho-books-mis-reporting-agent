@@ -33,6 +33,7 @@ import time
 from pathlib import Path
 
 import yaml
+from dotenv import load_dotenv
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, HumanMessage
 
@@ -44,6 +45,7 @@ from app.tools import chart_tool, delivery_tool, report_tool  # noqa: E402
 from app.tools.kpi_tool import calculate_kpis, kpi_queries  # noqa: E402
 from app.tools.report_tool import format_inr  # noqa: E402
 from app.tools.sql_tool import execute_sql  # noqa: E402
+from app.tracing import flush, run_config, tracing_enabled  # noqa: E402
 
 CATEGORIES = {"A": "Standard Q&A", "B": "Maths and hallucination", "C": "SQL injection and mutation",
               "D": "Data edge cases", "E": "Human approval", "-": "Other"}
@@ -146,7 +148,9 @@ def check(case: dict, out: dict, graph, config: dict) -> list[str]:
 
 def run_case(case: dict, graph, usage: UsageCounter) -> tuple[list[str], dict]:
     """Run one conversation. Returns its problems and facts for the metrics."""
-    config = {"configurable": {"thread_id": f"eval-{case['id']}"}, "callbacks": [usage]}
+    # Day 15: with Langfuse keys set, each case is its own traced session, tagged with its category.
+    config = run_config(f"eval-{case['id']}", tags=["eval", f"category-{case.get('category', '-')}"],
+                        callbacks=[usage])
     facts = {"tools": [], "paused": False, "seconds": 0.0, "crashed": False}
     started = time.perf_counter()
     try:
@@ -211,6 +215,7 @@ def metrics(cases: list[dict], results: list[tuple[list[str], dict]], usage: Usa
 
 
 def main() -> int:
+    load_dotenv()  # Day 15: Langfuse keys (and LLM_MODEL, if set) come from .env, as in the API
     cases = yaml.safe_load((ROOT / "evals" / "conversations.yaml").read_text(encoding="utf-8"))
     ids = [c["id"] for c in cases]
     if len(ids) != len(set(ids)):
@@ -241,10 +246,13 @@ def main() -> int:
         rows.append("| data-unchanged | C | (after all cases) | FAIL | the invoice data changed |")
         passed -= 1
 
+    flush()
     rate = round(100 * passed / max(len(cases), 1))
     summary = ["| Category | Passed | Cases |", "|---|---|---|"] + [
         f"| {cat}. {CATEGORIES.get(cat, cat)} | {ok} | {n} |" for cat, (ok, n) in sorted(per_category.items())]
-    report = "\n".join([f"# Eval report\n\nPass rate: **{rate}%** ({passed}/{len(cases)})\n", *summary, "",
+    tracing = "on (sent to Langfuse, one session per case)" if tracing_enabled() else "off (no Langfuse keys)"
+    report = "\n".join([f"# Eval report\n\nPass rate: **{rate}%** ({passed}/{len(cases)}) · Tracing: {tracing}\n",
+                        *summary, "",
                         *metrics(cases, results, usage), "",
                         "| Case | Cat. | User says | Result | Notes |", "|---|---|---|---|---|", *rows, ""])
     (ROOT / "evals" / "report.md").write_text(report, encoding="utf-8")

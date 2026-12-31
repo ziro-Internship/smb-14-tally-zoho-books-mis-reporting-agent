@@ -25,6 +25,7 @@ from pydantic import BaseModel, Field
 
 from app.graph import build_graph, is_waiting_for_approval, pending_review, resume_approval
 from app.tools import report_tool
+from app.tracing import run_config
 
 load_dotenv()
 log = logging.getLogger(__name__)
@@ -48,8 +49,9 @@ class ApproveIn(BaseModel):
     comment: str = Field(default="", max_length=1000)
 
 
-def _config(thread_id: str) -> dict:
-    return {"configurable": {"thread_id": thread_id}}
+def _config(thread_id: str, *tags: str) -> dict:
+    """Day 15: the thread_id plus Langfuse tracing (session = thread_id) when its keys are set."""
+    return run_config(thread_id, tags=["api", *tags])
 
 
 def _run(step, what: str):
@@ -82,7 +84,7 @@ def chat_page():
 
 @app.post("/chat")
 def chat(body: ChatIn):
-    config = _config(body.thread_id)
+    config = _config(body.thread_id, "chat")
     out = _run(lambda: graph.invoke({"messages": [HumanMessage(content=body.message)]}, config),
                "answering your message")
     paused = is_waiting_for_approval(graph, config)
@@ -117,7 +119,7 @@ def approve(body: ApproveIn, x_approver_key: str | None = Header(default=None)):
     """The accountant's decision on the paused report. It is recorded first (resume_approval); only
     "approved" lets send_report_node run, and that node checks the approval record again."""
     _check_approver(x_approver_key)
-    config = _config(body.thread_id)
+    config = _config(body.thread_id, "approve")
     if not is_waiting_for_approval(graph, config):
         return {"status": "nothing_waiting", "reply": "Nothing is waiting for approval.", "pending_action": None}
     if not body.reviewer.strip():  # the report keeps waiting

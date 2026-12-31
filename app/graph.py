@@ -156,9 +156,11 @@ def resume_approval(graph, config: dict, approve: bool, reviewer: str = "account
 if __name__ == "__main__":
     from dotenv import load_dotenv
 
+    from app.tracing import flush, run_config
+
     load_dotenv()
     graph = build_graph()
-    config = {"configurable": {"thread_id": "cli"}}
+    config = run_config("cli", tags=["cli"])  # Day 15: traced in Langfuse when its keys are set
     print("Ask about sales, margin, GST, receivables or top customers, or ask for the MIS report (Ctrl+C to stop).")
     while True:
         out = graph.invoke({"messages": [HumanMessage(content=input("> "))]}, config)
@@ -167,3 +169,4 @@ if __name__ == "__main__":
             ok = input("Approve sending this report? (y/n) ").strip().lower() == "y"
             out = resume_approval(graph, config, ok, reviewer="cli user")
             print(out["messages"][-1].content)
+        flush()
