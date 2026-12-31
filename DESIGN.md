@@ -2,7 +2,7 @@
 
 > Design document. Tools are built on Days 6–7, prompts and model on Day 8, the graph on Days 9–11 and the API on Day 12. All data is synthetic ([DATA_CARD.md](DATA_CARD.md)).
 >
-> **Built so far:** all five tools, registered in `TOOLS`: `run_sql` (Day 6, [sql_tool.py](app/tools/sql_tool.py)), and `compute_kpis`, `make_chart`, `generate_mis_pdf` and a **simulated** `send_report` with its approval record (Day 7, [kpi_tool.py](app/tools/kpi_tool.py), [chart_tool.py](app/tools/chart_tool.py), [report_tool.py](app/tools/report_tool.py), [delivery_tool.py](app/tools/delivery_tool.py)). The Supervisor and Commentary Writer agents with structured outputs (Day 8, [agents.py](app/agents.py)). **Day 9: the supervisor graph runs end to end** ([graph.py](app/graph.py) for routing and wiring, [nodes.py](app/nodes.py) for the nodes, [state.py](app/state.py), [planning.py](app/planning.py)), including the approval gate and `/approve`. **Day 10: conversation memory** per `thread_id`, with follow-up questions answered from the thread's previous question (section 3). **Day 11: human approval with `interrupt_before` and guardrails**: the graph always stops before `send_report_node`, a decision must be recorded before anything is sent, the commentary prompt carries a zero-LLM-maths guardrail, and `run_sql` checks its parameters (sections 5.5, 10 and 12). **Day 12: a local web chat channel** on the same API (section 10). **Day 13: edge cases**: the SQL Agent's failed queries are retried at most twice, periods outside the books get "no data", and read-only Tally / Zoho Books importers exist but are not wired in yet (sections 5.2, 12 and 13). **Day 14: questions about one customer, and an evaluation harness** of 30 scripted conversations, all passing (sections 5.2 and 14). **Day 15: Langfuse tracing** of every node, tool and LLM call, on only when the Langfuse keys are set (section 15). **Day 16: deployed in a container** on Render, with a smoke test and a CI container build; a missing model package or a failing model provider no longer stops the agent (sections 12 and 16). The full suite has 387 passing tests. Where the build differs from this design, the section says so in an *As built (Day N)* note. Still design: the rejection-revision loop, period comparison, ageing, the Monday scheduler and a persistent checkpointer.
+> **Built so far:** all five tools, registered in `TOOLS`: `run_sql` (Day 6, [sql_tool.py](app/tools/sql_tool.py)), and `compute_kpis`, `make_chart`, `generate_mis_pdf` and a **simulated** `send_report` with its approval record (Day 7, [kpi_tool.py](app/tools/kpi_tool.py), [chart_tool.py](app/tools/chart_tool.py), [report_tool.py](app/tools/report_tool.py), [delivery_tool.py](app/tools/delivery_tool.py)). The Supervisor and Commentary Writer agents with structured outputs (Day 8, [agents.py](app/agents.py)). **Day 9: the supervisor graph runs end to end** ([graph.py](app/graph.py) for routing and wiring, [nodes.py](app/nodes.py) for the nodes, [state.py](app/state.py), [planning.py](app/planning.py)), including the approval gate and `/approve`. **Day 10: conversation memory** per `thread_id`, with follow-up questions answered from the thread's previous question (section 3). **Day 11: human approval with `interrupt_before` and guardrails**: the graph always stops before `send_report_node`, a decision must be recorded before anything is sent, the commentary prompt carries a zero-LLM-maths guardrail, and `run_sql` checks its parameters (sections 5.5, 10 and 12). **Day 12: a local web chat channel** on the same API (section 10). **Day 13: edge cases**: the SQL Agent's failed queries are retried at most twice, periods outside the books get "no data", and read-only Tally / Zoho Books importers exist but are not wired in yet (sections 5.2, 12 and 13). **Day 14: questions about one customer, and an evaluation harness** of 30 scripted conversations, all passing (sections 5.2 and 14). **Day 15: Langfuse tracing** of every node, tool and LLM call, on only when the Langfuse keys are set (section 15). **Day 16: deployed in a container** on Render, with a smoke test and a CI container build; a missing model package or a failing model provider no longer stops the agent (sections 12 and 16). **Day 17: client profiles**: everything about a business (name, recipients, financial year, weekly or monthly report, where its books are, its Tally ledger names) is in a YAML profile, so switching clients needs no code change; a second synthetic client on Tally exports passes the swap test (section 17). The full suite has 413 passing tests. Where the build differs from this design, the section says so in an *As built (Day N)* note. Still design: the rejection-revision loop, period comparison, ageing, the Monday scheduler and a persistent checkpointer.
 
 ## 1. Project Overview
 
@@ -237,7 +237,7 @@ Not an LLM. For a weekly report it fills `sql_query` / `sql_params` from **fixed
 - Asks the Commentary Agent for the narrative, then calls `generate_mis_pdf` and stores `pdf_path`.
 - On a **rejected** report, it reads the reviewer's comment from `report_data["review_comments"]`, regenerates the commentary and/or PDF, increases `report_data["revision"]`, and goes back to the approval gate. After **3 rejections** it stops and sets `error_message`.
 
-*As built (Day 9):* `mis_report_node` calls `charts_for_kpis` and `build_mis_pdf` with `kpi_data` and the checked commentary, then `request_approval` for the PDF. It sets `pdf_path`, `chart_paths`, `approval_token`, `approval_status = "pending"`, `pending_action` (the waiting `send_report`) and `recipient` from `report_recipient` in `config/client.yaml`. Ageing charts and the cash line aren't built. **The revision loop isn't built yet:** a rejected report ends with "not sent", and a new report must be requested.
+*As built (Day 9):* `mis_report_node` calls `charts_for_kpis` and `build_mis_pdf` with `kpi_data` and the checked commentary, then `request_approval` for the PDF. It sets `pdf_path`, `chart_paths`, `approval_token`, `approval_status = "pending"`, `pending_action` (the waiting `send_report`) and `recipient` from `report_recipient` in `config/client.yaml`. *(Day 17: from the active client profile, which also gives the PDF's company name, title, "For …" line and file name, and the approver named in the pause message; section 17.)* Ageing charts and the cash line aren't built. **The revision loop isn't built yet:** a rejected report ends with "not sent", and a new report must be requested.
 
 ### 5.5 Commentary Agent (also the Response Generator)
 
@@ -297,7 +297,7 @@ Schedule trigger → Supervisor → Data Collection → run_sql → compute_kpis
                 → Commentary Agent → generate_mis_pdf → Human approval (interrupt) → send_report → END
 ```
 
-1. **Trigger:** an external scheduler (cron, Windows Task Scheduler, or a job calling the API) starts the graph every Monday at 07:00 Asia/Kolkata (`config/client.yaml` timezone) with `source = "schedule"` and `user_query = "weekly MIS for <ISO week>"`. Each run gets its own `thread_id`, e.g. `mis-2025-W14`, so a paused run can be resumed later.
+1. **Trigger:** an external scheduler (cron, Windows Task Scheduler, or a job calling the API) starts the graph every Monday at 07:00 Asia/Kolkata (`config/client.yaml` timezone) with `source = "schedule"` *(Day 17: the scheduled request follows the profile's `reporting.mis_frequency`, so a monthly client gets the month)* and `user_query = "weekly MIS for <ISO week>"`. Each run gets its own `thread_id`, e.g. `mis-2025-W14`, so a paused run can be resumed later.
 2. **Supervisor** → `task_type = "mis_report"`.
 3. **Data Collection** fills the fixed report queries for this week and last week, and **`run_sql`** runs them.
 4. **Data Analysis** → **`compute_kpis`**: sales, gross profit and margin, GST, receivables ageing and week-on-week change.
@@ -564,8 +564,11 @@ Each step logs: `thread_id`, node, tool name, duration, row count, the validated
 - **More data:** expenses, purchases, bank balances and credit notes, so story 5 (expense anomalies) and cash position can be answered. Needs new tables in DATA_SCHEMA.md and the generator.
 - **Persistent checkpointer:** `SqliteSaver` (or Postgres) instead of `MemorySaver`, so a report waiting for approval survives a restart. *(Day 16: this now matters in practice: Render's free tier stops the container when idle and every deploy starts a new one, so pending reports and conversation memory are lost then. Postgres would be the natural store for it, added only when it is used.)*
 - **Approval UI:** a simple review page or WhatsApp buttons for approve / reject with comment, on top of the `/approve` endpoint.
-- **Real integrations:** read-only loaders for Tally Prime (XML over HTTP) and Zoho Books (API v3), mapped as in DATA_SCHEMA.md section 8. The graph and tools don't change; only the loader does. *(Day 13: the parsing and API parts are built in [app/ingest/](app/ingest/) and tested on synthetic data; still to do: fetching from a live Tally server, loading the rows into `run_sql`'s database, and stock costs so margin is available.)*
-- **Monthly MIS pack** (story 4) reusing the weekly pipeline with monthly periods.
+- **Real integrations:** read-only loaders for Tally Prime (XML over HTTP) and Zoho Books (API v3), mapped as in DATA_SCHEMA.md section 8. The graph and tools don't change; only the loader does. *(Day 13: the parsing and API parts are built in [app/ingest/](app/ingest/) and tested on synthetic data. Day 17: Tally XML exports in a folder are loaded into `run_sql`'s database through the client profile, with the client's ledger mappings. Still to do: fetching from a live Tally server, wiring the Zoho Books client in, and stock costs so margin is available.)*
+- **Monthly MIS pack** (story 4) reusing the weekly pipeline with monthly periods. *(Day 17: `reporting.mis_frequency: monthly` gives a monthly report with its own title and period; still to add: comparison with the previous month and links to source records.)*
+- **Financial-year "year to date":** "year to date" still starts on 1 January for every client. It should start at the profile's `financial_year_start`; changing it moves every default answer, so it needs its own eval update.
+- **Stable customer IDs for Tally books:** IDs (C001…) are given in name order on each import, so they can shift when a new customer appears. A saved ID map per client would keep them fixed.
+- **Several clients in one service:** one running agent serves one profile. Serving several would need the client in every request and in the checkpointer's thread IDs.
 - **Evals:** Day 14 cases for each example question, the no-data case, a SQL-injection attempt, and "send without approval" (must be refused). *(Built on Day 14: section 14. Still to add: evals with a paid model, and longer conversations.)*
 - **Dependencies:** `sqlglot` (Day 6), `matplotlib` and `reportlab` (Day 7) `langfuse` (Day 15) and `langchain-google-genai` (Day 16, for `LLM_MODEL=google_genai:…`) are in `requirements.txt`. Still to add: a persistent checkpointer package.
 - **Persistent approvals:** Day 7's approval record lives in memory. It should move to the same persistent store as the checkpointer, so a report waiting for review survives a restart.
@@ -640,3 +643,53 @@ The FastAPI service and the LangGraph agent run in one container. Live demo: htt
 - **Open item: `APPROVER_KEY` is not set on Render yet**, so anyone with the URL can approve or reject a waiting report (section 10). Delivery is simulated, but the key must be set before the demo is shared.
 
 **Limits:** one instance with in-memory state (see the persistent checkpointer in section 13); the free tier sleeps when idle, so the first request after a pause takes up to about a minute; the live model is Gemini, whose answers are not covered by the offline evals (section 14), but Langfuse traces them (section 15).
+
+## 17. Client adoption (Day 17)
+
+House rule: client details live in a profile, never in code; keys and credentials stay in `.env`. The active profile is `config/client.yaml`, or the file named by `MIS_CLIENT_CONFIG`. [app/client.py](app/client.py) reads and checks it (Pydantic).
+
+| Profile key | What it drives |
+|---|---|
+| `client_id` | File names: `mis_<client_id>_<start>_<end>.pdf`, so clients never share a report file. |
+| `company_name`, `reporting.recipient_name` | The PDF header and its "For …" line. |
+| `report_recipient`, `reporting.approval_email` | Who receives the approved report (section 10) and the approver named in the pause message. |
+| `financial_year_start` | What "Q1" and "this quarter" mean (`_fy_quarter`; default April). |
+| `reporting.mis_frequency` | `weekly` or `monthly`: the report title, its default period and the scheduled run's request. |
+| `data.source`, `data.path` | Where `run_sql`'s read-only database comes from: a CSV folder (DATA_SCHEMA.md) or a folder of Tally XML exports. One database per client. |
+| `ledger_mappings` | The client's Tally ledgers for sales, CGST / SGST / IGST, cash, bank, and ledgers to ignore. |
+
+The mentor's original keys (`client_name`, `business_type`, `city`, `timezone`, `needs_approval`, …) are kept; `company_name` replaces `client_name` when both are set.
+
+**Tally import with mappings** ([app/ingest/tally_xml.py](app/ingest/tally_xml.py)):
+
+- Sales come from the mapped sales ledgers, or from stock-item lines when an invoice has them.
+- An invoice with neither is skipped, with the ledgers it had listed.
+- GST is read only from the mapped GST ledgers.
+- Any other ledger is reported as a warning and not counted, unless it is in `ignore_ledgers`.
+- A receipt's money ledger labels the payment Cash or Bank.
+- The same voucher in two exports is imported once.
+- Customers get IDs C001… in name order.
+- Without a mapping, the Day 13 behaviour is unchanged.
+
+**Safety:** a profile that is missing, not valid YAML or has a wrong value (a financial year not starting on the 1st, a currency other than INR, an unknown data source) stops with a plain message. It never falls back to another client's books: `run_sql` returns an error instead of rows. Tests always start on the default profile, even if `.env` sets `MIS_CLIENT_CONFIG`.
+
+**Onboarding:**
+
+- [scripts/check_client.py](scripts/check_client.py) `<profile>` prints what the agent will see and exits 1 if the client isn't ready. It shows the business, report settings, rows imported, dates covered, anything skipped or unmapped, and the latest month's sales.
+- [ADOPTION.md](ADOPTION.md) is the guide for the accountant or IT admin: prerequisites, ledger mapping, the Day 1 checklist, the swap test and limits.
+
+**Swap test.** Beta ([config/client_beta.yaml](config/client_beta.yaml)) is a synthetic services firm. Compared with Alpha it has Tally XML exports from [scripts/generate_client_beta.py](scripts/generate_client_beta.py), its own ledger names, data for April–September 2026 and monthly reports. 26 tests in [tests/test_client_swap.py](tests/test_client_swap.py) check:
+
+- **Figures:** Beta's figures equal sums taken straight from its XML. The planted unmapped ledger and the cancelled voucher are left out, and margin is "not available".
+- **Financial year:** Beta's quarters follow its financial year, and a January financial year moves April–June to Q2.
+- **Report:** Beta's PDF has its own name, title, dates and recipient, and none of Alpha's name, recipient or customers. The two clients never share PDF or chart files.
+- **No client details in code:** no profile's name, ID, email or ledger appears anywhere in `app/`.
+- **Alpha unchanged:** its figures and all 30 evals are the same.
+
+Breaking the title, the financial-year start or the GST mapping on purpose makes these tests fail.
+
+**Different from the Day 17 brief:**
+
+- The brief's `cash_accounts` is split into `cash_accounts` and `bank_accounts`, and GST and ignore ledgers are added. Without the GST mapping, Beta's GST would read as 0.
+- `approval_email` is shown, not emailed; delivery stays simulated.
+- Zoho Books is not a data source yet.
