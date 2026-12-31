@@ -137,6 +137,10 @@ def route_request(text: str, source: str = "user", llm=None) -> RoutingDecision:
         log.warning("Supervisor output rejected: %s", e)
         return _clarify("The routing decision was not valid, so the agent asks instead of guessing.",
                         "Could you say which figure or report you need, and for which period?")
+    except Exception as e:  # Day 16: provider down, bad key, quota. Only the type is logged.
+        log.warning("Supervisor model call failed (%s); asking instead.", type(e).__name__)
+        return _clarify("The language model could not be reached, so the agent asks instead of guessing.",
+                        "Could you say which figure or report you need, and for which period?")
 
 
 # ================================================================ Commentary Writer
@@ -250,6 +254,9 @@ def write_commentary(tool_results: dict[str, Any], question: str | None = None, 
             draft = draft if isinstance(draft, Commentary) else Commentary.model_validate(draft)
         except (ValidationError, ValueError, TypeError) as e:
             log.warning("Commentary output rejected: %s", e)
+            break
+        except Exception as e:  # Day 16: provider down, bad key, quota. Only the type is logged.
+            log.warning("Commentary model call failed (%s); using the template.", type(e).__name__)
             break
         problems = check_commentary(draft, tool_results)
         if not problems:

@@ -9,6 +9,7 @@ All of this is plain Python with fixed rules, so the same question always gets t
   Agent writes one SELECT (checked again by run_sql); offline, the agent says it can't answer yet.
 """
 import calendar
+import logging
 import os
 import re
 from datetime import date, timedelta
@@ -21,6 +22,8 @@ from sqlglot import exp, parse_one
 from app.agents import is_offline, load_prompt
 from app.schemas import SqlPlan
 from app.tools.sql_tool import UnsafeQueryError, execute_sql, validate_sql
+
+log = logging.getLogger(__name__)
 
 MONTHS = {name.lower(): i for i, name in enumerate(calendar.month_name) if name}
 MONTHS.update({name.lower(): i for i, name in enumerate(calendar.month_abbr) if name})
@@ -241,6 +244,9 @@ def plan_sql_with_llm(question: str, period: dict[str, str], llm, previous_sql: 
     except (ValidationError, UnsafeQueryError, ValueError, TypeError) as e:
         problem = str(e) if isinstance(e, UnsafeQueryError) else "The answer was not a valid query plan."
         raise SqlPlanError(problem, query) from None
+    except Exception as e:  # Day 16: provider down, bad key, quota. Only the type is logged.
+        log.warning("SQL Agent model call failed (%s).", type(e).__name__)
+        raise SqlPlanError("The language model could not be reached.", query) from None
     return {"kind": "rows", "intent": "sql_agent", "period": period, "queries": {"rows": (plan.query, plan.params)},
             "explanation": plan.explanation}
 

@@ -4,7 +4,7 @@ langchain>=1.0,<2
 langchain-core>=1.0,<2
 langfuse>=3.0             # Day 15: tracing (on only when LANGFUSE_* keys are set)
 # Pick ONE model provider and uncomment it (see .env.example):
-# langchain-google-genai>=2.1
+langchain-google-genai>=2.1   # Day 16: the demo uses LLM_MODEL=google_genai:...
 # langchain-openai>=0.3
 # langchain-groq>=0.3
 

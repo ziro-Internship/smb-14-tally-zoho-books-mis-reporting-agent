@@ -3,11 +3,14 @@
 With LLM_MODEL set (see .env.example) the real model is used. Without it, OfflineLLM runs:
 a tiny rule-based stand-in so the graph, tests and evals work with no API key.
 """
+import logging
 import os
 import re
 import uuid
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, ToolMessage
+
+log = logging.getLogger(__name__)
 
 
 class OfflineLLM:
@@ -41,4 +44,10 @@ def get_llm():
         return OfflineLLM()
     from langchain.chat_models import init_chat_model
 
-    return init_chat_model(model, temperature=0)
+    try:
+        return init_chat_model(model, temperature=0)
+    except Exception as err:  # Day 16: a missing provider package or bad setting must not stop the service
+        # Only the error type is logged: the message could include settings, never keys, but keep it short.
+        log.warning("LLM_MODEL=%r could not be loaded (%s); running the offline model instead. "
+                    "Install the provider package from requirements.txt.", model, type(err).__name__)
+        return OfflineLLM()

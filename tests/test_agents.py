@@ -288,6 +288,25 @@ def test_llm_model_from_environment_with_temperature_zero(monkeypatch):
     assert captured == {"model": "openai:gpt-test", "temperature": 0}
 
 
+
+def test_missing_provider_package_falls_back_to_offline(monkeypatch, caplog):
+    """Day 16: the Render deploy crashed at startup because LLM_MODEL named Gemini but
+    langchain-google-genai was not installed. Now the service starts on the offline model and warns."""
+    def missing_package(model, **kwargs):
+        raise ImportError("Initializing ChatGoogleGenerativeAI requires the langchain-google-genai package.")
+
+    import langchain.chat_models
+    monkeypatch.setattr(langchain.chat_models, "init_chat_model", missing_package)
+    monkeypatch.setenv("LLM_MODEL", "google_genai:gemini-test")
+    with caplog.at_level("WARNING"):
+        assert isinstance(get_llm(), OfflineLLM)
+    assert "offline model" in caplog.text and "ImportError" in caplog.text
+
+
+def test_unknown_provider_falls_back_to_offline(monkeypatch):
+    monkeypatch.setenv("LLM_MODEL", "no_such_provider:model-x")
+    assert isinstance(get_llm(), OfflineLLM)
+
 def test_no_api_keys_are_written_in_the_code():
     key_like = re.compile(r"(sk-[A-Za-z0-9]{16,}|AIza[0-9A-Za-z_-]{20,}|gsk_[A-Za-z0-9]{20,}|"
                           r"(api_key|API_KEY)\s*=\s*['\"][^'\"]+['\"])")
@@ -357,3 +376,41 @@ def test_unknown_agent_is_rejected():
 def test_offline_model_still_binds_for_the_existing_graph():
     assert isinstance(bind_agent_tools("sql_agent", OfflineLLM()), OfflineLLM)
     assert llm_module.OfflineLLM().bind_tools(TOOLS) is not None
+
+
+# ================================================================ Day 16: the model provider fails
+
+class _FailingProvider:
+    """A model whose every call fails the way a real provider can (quota, bad key, network)."""
+
+    def with_structured_output(self, _schema):
+        return self
+
+    def bind_tools(self, _tools):
+        return self
+
+    def invoke(self, *_args, **_kwargs):
+        raise RuntimeError("429 quota exceeded for key AIza-not-a-real-key")
+
+
+@pytest.mark.parametrize("question, expected", [
+    ("Show me the top 5 customers by gross margin.", "INR"),           # rules route it; commentary -> template
+    ("hmm what about the thing", "which figure or report"),            # Supervisor fails -> asks
+    ("Which product line grew fastest among repeat buyers?", "which figure or report"),
+])
+def test_a_failing_provider_never_breaks_a_request(question, expected, caplog):
+    from app.graph import build_graph
+    graph = build_graph(llm=_FailingProvider())
+    with caplog.at_level("WARNING"):
+        out = graph.invoke({"messages": [("user", question)]},
+                           config={"configurable": {"thread_id": f"fail-{abs(hash(question))}"}})
+    reply = out["messages"][-1].content
+    assert expected.lower() in reply.lower()
+    assert "AIza" not in reply and "AIza" not in caplog.text   # the provider's message is never shown or logged
+
+
+def test_a_failing_provider_makes_the_sql_agent_give_up_plainly():
+    from app.planning import SqlPlanError, plan_sql_with_llm
+    with pytest.raises(SqlPlanError) as err:
+        plan_sql_with_llm("anything", {"start": "2025-01-01", "end": "2025-01-31"}, _FailingProvider())
+    assert "could not be reached" in str(err.value) and "AIza" not in str(err.value)
