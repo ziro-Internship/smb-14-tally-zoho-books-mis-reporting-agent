@@ -1,0 +1,25 @@
+# Day 16: keep secrets and local files out of the image.
+# Secrets: .env is passed at run time (docker compose env_file / the host's settings), never built in.
+.env
+*.env
+!.env.example
+
+# Local environments and caches
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+
+# Generated output (the container writes its own)
+outputs/
+evals/report.md
+*.log
+
+# Repo and editor files
+.git/
+.github/
+.vscode/
+.idea/
+.DS_Store

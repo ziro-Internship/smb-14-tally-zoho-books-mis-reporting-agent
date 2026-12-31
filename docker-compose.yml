@@ -1,7 +1,18 @@
+# Day 16: run locally with  docker compose up --build  then open http://localhost:8000/
 services:
   agent:
     build: .
     ports:
       - "8000:8000"
-    env_file: .env
+    # Keys (LLM, Langfuse, APPROVER_KEY) come from .env at run time; they are never in the image.
+    # required: false lets it start without a .env (offline model, no tracing).
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      - ./config:/app/config:ro      # client settings, read-only
+      - outputs:/app/outputs         # charts, PDFs, simulated delivery log
     restart: unless-stopped
+
+volumes:
+  outputs:
